@@ -28,7 +28,23 @@ MSYS_NO_PATHCONV=1 docker run --rm \
   -v "$ROOT/src/sqli_detect:/src/mysql-server/plugin/sqli_detect:ro" \
   -v "$ROOT/tests/probe:/src/mysql-server/plugin/sqli_probe:ro" \
   -v "$OUT:/out" \
+  -v "$ROOT/tests:/tests:ro" \
+  -e UNIT_ONLY="${UNIT_ONLY:-}" -e CORPUS="${CORPUS:-}" \
   "$IMAGE" bash -euo pipefail -c '
+    echo "== unit tests"
+    E=/src/mysql-server/plugin/sqli_detect/engine
+    g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread \
+        -I/src/mysql-server/plugin/sqli_detect \
+        /tests/unit/test_main.cc $E/tokenizer.cc $E/detector.cc $E/session_tracker.cc \
+        -o /out/unit_tests
+    /out/unit_tests
+    if [ -n "$CORPUS" ] || [ -n "$UNIT_ONLY" ]; then
+      if [ -f /tests/corpus/attack.tsv ]; then
+        echo "== corpus"
+        /out/unit_tests --corpus /tests/corpus/attack.tsv /tests/corpus/benign.tsv
+      fi
+    fi
+    [ -z "$UNIT_ONLY" ] || exit 0
     cd /build
     touch /tmp/start
     # re-run cmake so that it picks up the mounted plugin directories

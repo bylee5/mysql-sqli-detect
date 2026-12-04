@@ -113,10 +113,10 @@
 - 짧은 시간에 신호가 반복되면 자동 스캐너(sqlmap 등) 패턴으로 보고 점수를 더한다.
 - 메모리 상한을 둔다(추적 키 최대 개수, 오래된 키부터 제거).
 
-### 4.4 libinjection 검토
-- 1단계에서 보조 신호로 붙였을 때 탐지율·오탐율이 개선되는지 코퍼스로 비교한 뒤 채택 여부를 정한다.
-- libinjection은 원래 쿼리 전체가 아니라 입력값 하나를 검사하도록 설계되었으므로 그대로 쓰면 오탐이 생길 수 있다.
-- 채택 시 BSD-3 라이선스(GPLv2와 호환), 현재 유지보수 상태와 최신 버전을 확인한다.
+### 4.4 libinjection 검토 (1단계 결과: 채택하지 않음)
+- 같은 코퍼스로 비교했다 (`tests/eval/libinjection_compare.sh`, libinjection 4.0.3).
+- 쿼리 전체를 넣으면 정상 쿼리의 **52.4%를 오탐**한다 (sysbench `SELECT c FROM sbtest1 WHERE id=1`도 탐지). `must` 탐지율도 91.6%로 엔진(100%)보다 낮다.
+- libinjection은 입력값 하나를 검사하도록 설계되었고, 감사 플러그인은 쿼리 전체만 볼 수 있으므로 맞지 않는다.
 
 ---
 
@@ -136,7 +136,7 @@
 | 변수 | 기본값 | 동적 | 설명 |
 |---|---|---|---|
 | `sqli_detect_enabled` | `ON` | O | 탐지 켜기/끄기 |
-| `sqli_detect_threshold` | (1단계 튜닝 후 결정) | O | 이 점수 이상만 기록 |
+| `sqli_detect_threshold` | `50` | O | 이 점수 이상만 기록 (1~100) |
 | `sqli_detect_incl_users` | (빈 값) | O | 검사할 사용자. 지정하면 `excl_users`보다 우선 |
 | `sqli_detect_excl_users` | (빈 값) | O | 제외할 사용자 (DBA, 배치 계정) |
 | `sqli_detect_disabled_rules` | (빈 값) | O | 끌 규칙 그룹 (쉼표 구분) |
@@ -171,10 +171,8 @@ sqlinjection/
 │  ├─ sqli_detect.cc              # 플러그인 진입점, 변수, 이벤트 처리
 │  ├─ detect_queue.{h,cc}         # 쿼리 스레드 → 워커 큐
 │  ├─ engine/                     # MySQL 의존 없음, 단독 단위 테스트 가능
-│  │  ├─ normalizer.{h,cc}
-│  │  ├─ tokenizer.{h,cc}
-│  │  ├─ rules.{h,cc}
-│  │  ├─ scorer.{h,cc}
+│  │  ├─ tokenizer.{h,cc}         # 정규화 포함
+│  │  ├─ detector.{h,cc}          # 규칙 + 점수
 │  │  └─ session_tracker.{h,cc}
 │  └─ common/                     # server_audit에서 복사 (VENDORED.md에 출처 커밋 기록)
 │     ├─ audit_log_writer.{h,cc}
@@ -265,6 +263,12 @@ sqlinjection/
 ## 11. 진행 상황
 
 - 2026-12-04: 계획 수립. 결정 사항: 탐지 전용, 이름 `sqli_detect`, 별도 저장소, AL2023 빌드, Docker 테스트.
+- 2026-12-04: **1단계 완료**
+  - 탐지 엔진 `src/sqli_detect/engine/`: `tokenizer` (정규화 포함: 버전 주석은 코드로, 대소문자 무시, 주석 정보 수집), `detector` (규칙 42개 + 점수 합산, 계획의 rules/scorer), `session_tracker`
+  - 코퍼스 `tests/corpus/`: 공격 368건(취약 쿼리 템플릿 × 페이로드), 정상 932건(sysbench, ORM, 앱, 관리, 덤프, 분석). MySQL 8.4.7에서 실제로 실행해 에러 코드와 메시지를 붙였다 (`annotate.sh`)
+  - 결과: `must` 321/321 (100%), 정상 오탐 0/932, `weak`(단독 탐침) 6/47 (세션 상관분석 대상). 기본 임계값 50
+  - 주의: 코퍼스와 규칙을 함께 만들었으므로 이 수치는 낙관적이다. 독립 검증은 3단계 sqlmap 시나리오
+  - libinjection: 채택하지 않음 (4.4)
 - 2026-12-04: **0단계 완료** ([docs/PHASE0.md](docs/PHASE0.md))
   - 저장소 골격, AL2023 빌드 이미지(`sqli-detect-build:<버전>`), `scripts/build.sh`
   - 골격 플러그인 0.0.1: `sqli_detect_enabled`, `Sqli_detect_inspected`. 3개 버전에서 `--plugin-load-add`, `UNINSTALL`/`INSTALL PLUGIN` 확인 (`tests/probe/run.sh` 8/8)

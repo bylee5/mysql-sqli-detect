@@ -6,13 +6,16 @@
  *   - COM_STMT_PREPARE / COM_STMT_EXECUTE (binary protocol)
  *
  * Reads one command per line from stdin:
- *   connect <user> <password> [db]
+ *   connect <user> <password> [db]      with CLIENT_MULTI_STATEMENTS
+ *   connect1 <user> <password> [db]     without (as most applications)
  *   query <sql>          one COM_QUERY, may hold several statements
+ *   queryx <sql>         same, with \n \t \r \\ escapes in <sql>
  *   prepare <sql>        prepares the (single) current statement
  *   exec [p1|p2|...]     executes it; params are sent as strings, \N = NULL
  *   close                closes the statement
  *   quit
- * Prints "ok" or "ERR <errno> <message>" per command.
+ * Prints "ok" or "ERR <errno> <message>" per command (newlines in the
+ * message are written as \n).
  */
 #include <mysql.h>
 #include <stdio.h>
@@ -25,10 +28,24 @@ static MYSQL *conn;
 static MYSQL_STMT *stmt;
 
 static void report(int failed, unsigned int err, const char *msg) {
-  if (failed)
-    printf("ERR %u %s\n", err, msg);
-  else
+  if (failed) {
+    printf("ERR %u ", err);
+    for (const char *p = msg; p && *p; p++) {
+      if (*p == '\n')
+        fputs("\\n", stdout);
+      else if (*p == '\r')
+        fputs("\\r", stdout);
+      else if (*p == '\t')
+        fputs("\\t", stdout);
+      else if (*p == '\\')
+        fputs("\\\\", stdout);
+      else
+        putchar(*p);
+    }
+    putchar('\n');
+  } else {
     printf("ok\n");
+  }
   fflush(stdout);
 }
 
@@ -37,7 +54,7 @@ static void stmt_err(void) {
   report(1, mysql_stmt_errno(stmt), mysql_stmt_error(stmt));
 }
 
-static void do_connect(char *args) {
+static void do_connect(char *args, unsigned long flags) {
   char *user = strtok(args, " ");
   char *pass = strtok(NULL, " ");
   char *db = strtok(NULL, " ");
@@ -46,7 +63,7 @@ static void do_connect(char *args) {
   unsigned int ssl_mode = SSL_MODE_REQUIRED; /* caching_sha2_password */
   mysql_options(conn, MYSQL_OPT_SSL_MODE, &ssl_mode);
   if (!mysql_real_connect(conn, "127.0.0.1", user, pass, db, 3306, NULL,
-                          CLIENT_MULTI_STATEMENTS)) {
+                          flags)) {
     conn_err();
     mysql_close(conn);
     conn = NULL;
@@ -71,6 +88,21 @@ static void do_query(const char *sql) {
     conn_err();
   else
     report(0, 0, NULL);
+}
+
+/* Undo the \n \t \r \\ escapes of a queryx line, in place. */
+static char *unescape(char *s) {
+  char *w = s;
+  for (char *r = s; *r; r++) {
+    if (*r == '\\' && r[1]) {
+      r++;
+      *w++ = *r == 'n' ? '\n' : *r == 't' ? '\t' : *r == 'r' ? '\r' : *r;
+    } else {
+      *w++ = *r;
+    }
+  }
+  *w = 0;
+  return s;
 }
 
 static void do_prepare(const char *sql) {
@@ -121,19 +153,23 @@ static void do_exec(char *args) {
 }
 
 int main(void) {
-  char line[8192];
+  static char line[65536];
   while (fgets(line, sizeof(line), stdin)) {
     line[strcspn(line, "\r\n")] = 0;
     char *arg = strchr(line, ' ');
     if (arg) *arg++ = 0;
     if (strcmp(line, "connect") == 0) {
-      do_connect(arg ? arg : (char *)"");
+      do_connect(arg ? arg : (char *)"", CLIENT_MULTI_STATEMENTS);
+    } else if (strcmp(line, "connect1") == 0) {
+      do_connect(arg ? arg : (char *)"", 0);
     } else if (strcmp(line, "quit") == 0) {
       break;
     } else if (!conn) {
       report(1, 0, "not connected");
     } else if (strcmp(line, "query") == 0) {
       do_query(arg ? arg : "");
+    } else if (strcmp(line, "queryx") == 0) {
+      do_query(arg ? unescape(arg) : "");
     } else if (strcmp(line, "prepare") == 0) {
       do_prepare(arg ? arg : "");
     } else if (strcmp(line, "exec") == 0) {
