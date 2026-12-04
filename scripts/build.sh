@@ -32,10 +32,11 @@ MSYS_NO_PATHCONV=1 docker run --rm \
   -e UNIT_ONLY="${UNIT_ONLY:-}" -e CORPUS="${CORPUS:-}" \
   "$IMAGE" bash -euo pipefail -c '
     echo "== unit tests"
-    E=/src/mysql-server/plugin/sqli_detect/engine
-    g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread \
-        -I/src/mysql-server/plugin/sqli_detect \
-        /tests/unit/test_main.cc $E/tokenizer.cc $E/detector.cc $E/session_tracker.cc \
+    P=/src/mysql-server/plugin/sqli_detect
+    g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -I$P \
+        /tests/unit/test_main.cc $P/engine/tokenizer.cc $P/engine/detector.cc \
+        $P/engine/session_tracker.cc $P/detect_queue.cc $P/processor.cc \
+        $P/common/vendor_format.cc \
         -o /out/unit_tests
     /out/unit_tests
     if [ -n "$CORPUS" ] || [ -n "$UNIT_ONLY" ]; then

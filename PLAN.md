@@ -125,10 +125,11 @@
 ### 5.1 로그 포맷 (JSON Lines)
 
 ```json
-{"ts":"2026-12-04T10:12:20","serverhost":"db-01","user":"app","host":"10.0.0.9","conn_id":23,"db":"shop","retcode":1222,"score":85,"rules":["union","null_padding","err_1222"],"query":"SELECT * FROM item WHERE id='1' UNION SELECT NULL,NULL-- '"}
+{"ts":"2026-12-04T10:12:20","serverhost":"db-01","user":"app","host":"","ip":"10.0.0.9","conn_id":23,"db":"shop","retcode":1222,"score":90,"rules":["union_select","union_padding","err_union_cols"],"query":"SELECT name FROM item WHERE id='1' UNION SELECT 1,2"}
 ```
 
-- 쿼리는 `server_audit`과 같은 방식으로 비밀번호를 마스킹하고, JSON 이스케이프 후 `sqli_detect_query_limit`을 넘지 않게 자른다.
+- 필드 순서는 고정. `host`는 클라이언트가 보낸 호스트 이름(대개 빈 값), `ip`는 접속 IP. `rules`는 4.1·4.2의 규칙 이름.
+- 쿼리는 `sqli_detect_query_limit` 바이트까지만 검사·기록하고, `server_audit`과 같은 방식으로 비밀번호를 마스킹한 뒤 JSON 이스케이프한다 (잘못된 UTF-8 바이트는 U+FFFD).
 - 타임스탬프는 mysqld 로컬 시간대 (`server_audit`과 동일). UTC 옵션은 필요 시 추가.
 
 ### 5.2 시스템 변수
@@ -139,13 +140,16 @@
 | `sqli_detect_threshold` | `50` | O | 이 점수 이상만 기록 (1~100) |
 | `sqli_detect_incl_users` | (빈 값) | O | 검사할 사용자. 지정하면 `excl_users`보다 우선 |
 | `sqli_detect_excl_users` | (빈 값) | O | 제외할 사용자 (DBA, 배치 계정) |
-| `sqli_detect_disabled_rules` | (빈 값) | O | 끌 규칙 그룹 (쉼표 구분) |
-| `sqli_detect_query_limit` | `4096` | O | 검사·기록할 쿼리 최대 길이(바이트) |
+| `sqli_detect_disabled_rules` | (빈 값) | O | 끌 규칙 또는 규칙 그룹 (쉼표 구분). 모르는 이름은 에러 로그에 경고 |
+| `sqli_detect_query_limit` | `4096` | O | 검사·기록할 쿼리 최대 길이(바이트, 64~1M) |
+| `sqli_detect_session_window` | `60` | O | 세션 상관분석 창(초) |
+| `sqli_detect_session_burst` | `5` | O | 창 안에서 이 수만큼 신호가 쌓이면 `session_burst`. `0`이면 끔 |
 | `sqli_detect_file_path` | `sqli_detect.log` | O | 로그 파일 경로 (상대 경로는 datadir 기준) |
 | `sqli_detect_file_rotate_size` | `10000000` | O | 로테이션 크기 |
 | `sqli_detect_file_rotations` | `9` | O | 보관 파일 개수 |
 | `sqli_detect_file_rotate_now` | `OFF` | O | `ON`이면 즉시 로테이션 |
-| `sqli_detect_queue_size` | `65536` | X | 탐지 큐 길이(레코드 수) |
+| `sqli_detect_queue_size` | `16777216` | X | 탐지 큐 상한(바이트). 넘으면 버리고 `Sqli_detect_dropped` 증가 |
+| `sqli_detect_file_mode` | `0640` | X | 로그 파일 권한 (8진수) |
 
 ### 5.3 상태 변수
 
@@ -155,6 +159,7 @@
 | `Sqli_detect_detections` | 탐지(기록)한 수 |
 | `Sqli_detect_dropped` | 큐가 가득 차서 검사하지 못한 수 |
 | `Sqli_detect_writes_failed` | 로그 쓰기 실패 수 |
+| `Sqli_detect_current_log` | 현재 로그 파일 경로 |
 | `Sqli_detect_last_error` | 마지막 오류 메시지 |
 
 ---
@@ -263,6 +268,12 @@ sqlinjection/
 ## 11. 진행 상황
 
 - 2026-12-04: 계획 수립. 결정 사항: 탐지 전용, 이름 `sqli_detect`, 별도 저장소, AL2023 빌드, Docker 테스트.
+- 2026-12-04: **2단계 완료** (플러그인 0.1.0)
+  - 세션 스레드는 복사만 하고 큐(`detect_queue`)에 넣는다. 워커 1개가 엔진 실행, 세션 상관분석, JSON 기록(`processor`)
+  - `LogWriter` vendoring (`common/`, `VENDORED.md`), 시스템 변수 14개, 상태 변수 6개 (5장)
+  - 통합 테스트 `tests/integration/features.sh`: 3개 버전 모두 60/60. 단위 테스트 121개 (JSON 이스케이프, 마스킹, 큐, processor 포함)
+  - 발견·수정: `stacked` 규칙 단독(정상 다중 문장 패킷)이 세션 신호로 세어져 다중 문장을 쓰는 앱이 `session_burst`로 오탐될 수 있었다. 세션 신호 점수에서 `stacked`를 뺀다
+  - 비밀번호 문장(`CREATE USER ... IDENTIFIED BY`)은 서버가 다시 쓴 문장을 넘겨주므로 주석 속 공격 문자열로 탐지되지 않았고, 평문 비밀번호가 로그에 남지 않음을 확인
 - 2026-12-04: **1단계 완료**
   - 탐지 엔진 `src/sqli_detect/engine/`: `tokenizer` (정규화 포함: 버전 주석은 코드로, 대소문자 무시, 주석 정보 수집), `detector` (규칙 42개 + 점수 합산, 계획의 rules/scorer), `session_tracker`
   - 코퍼스 `tests/corpus/`: 공격 368건(취약 쿼리 템플릿 × 페이로드), 정상 932건(sysbench, ORM, 앱, 관리, 덤프, 분석). MySQL 8.4.7에서 실제로 실행해 에러 코드와 메시지를 붙였다 (`annotate.sh`)

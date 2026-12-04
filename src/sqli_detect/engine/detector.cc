@@ -812,7 +812,11 @@ Result analyze(const Input &in, const RuleSet &disabled) {
 }
 
 bool is_session_signal(const Result &r, int error_code) {
-  if (r.score >= 20) return true;
+  // A multi-statement packet alone is not a probe: applications that use
+  // CLIENT_MULTI_STATEMENTS would otherwise reach a burst on their own.
+  int score = r.score;
+  if (r.hits[R_STACKED]) score -= kRules[R_STACKED].score;
+  if (score >= 20) return true;
   switch (error_code) {
     case 1064: case 1222: case 1054: case 1105: case 1690: case 1241:
     case 1242: case 3141:

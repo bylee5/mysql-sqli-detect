@@ -19,9 +19,15 @@
 #include <string>
 #include <vector>
 
+#include <atomic>
+#include <mutex>
+
+#include "common/vendor_format.h"
+#include "detect_queue.h"
 #include "engine/detector.h"
 #include "engine/session_tracker.h"
 #include "engine/tokenizer.h"
+#include "processor.h"
 
 using namespace sqli_detect;
 
@@ -247,6 +253,146 @@ static void test_session() {
   // memory bound
   for (int i = 0; i < 100; ++i) s.record("k" + std::to_string(i), 300 + i);
   CHECK(s.size() <= 4);
+
+  // a benign multi-statement packet is not a session signal
+  Input in;
+  in.query = "SELECT name FROM t WHERE id=1";
+  in.stacked = true;
+  Result r = analyze(in, RuleSet());
+  CHECK(r.hits[R_STACKED] && !is_session_signal(r, 0));
+  in.query = "SELECT name FROM t WHERE id=1 OR 1=1";
+  r = analyze(in, RuleSet());
+  CHECK(is_session_signal(r, 0));
+}
+
+/* ---------------- plugin parts (no server) ---------------- */
+
+static void test_json_and_masking() {
+  std::string o;
+  append_json_string(o, "a\"b\\c\n\t\x01");
+  CHECK(o == "a\\\"b\\\\c\\n\\t\\u0001");
+  o.clear();
+  append_json_string(o, "\xed\x95\x9c\xea\xb8\x80");  // valid UTF-8
+  CHECK(o == "\xed\x95\x9c\xea\xb8\x80");
+  o.clear();
+  append_json_string(o, std::string("x\xff\xc3y", 4));  // invalid bytes
+  CHECK(o == "x\\ufffd\\ufffdy");
+  o.clear();
+  append_json_string(o, std::string("\xed\xa0\x80", 3));  // surrogate
+  CHECK(o == "\\ufffd\\ufffd\\ufffd");
+
+  o.clear();
+  sqli_detect_vendor::append_masked(o, "CREATE USER u IDENTIFIED BY 'pw' PASSWORD EXPIRE");
+  CHECK(o.find("pw") == std::string::npos && o.find("*****") != std::string::npos);
+  o.clear();
+  sqli_detect_vendor::append_masked(o, "ALTER USER u IDENTIFIED BY <secret>");
+  CHECK(o.find("<secret>") == std::string::npos && o.find("*****") != std::string::npos);
+  o.clear();
+  sqli_detect_vendor::append_masked(o, "SELECT name FROM users WHERE id=1");
+  CHECK(o == "SELECT name FROM users WHERE id=1");
+
+  Record r;
+  r.ts = 0;
+  r.user = "app";
+  r.ip = "10.0.0.9";
+  r.conn_id = 23;
+  r.db = "shop";
+  r.error_code = 1222;
+  r.query = "SELECT \"a\" FROM t WHERE id=1 UNION SELECT 1,2";
+  Input in;
+  in.query = r.query;
+  in.error_code = r.error_code;
+  const Result res = analyze(in, RuleSet());
+  std::string line;
+  format_detection(line, r, res, "db-01");
+  CHECK(line.find("\"serverhost\":\"db-01\",\"user\":\"app\",\"host\":\"\","
+                  "\"ip\":\"10.0.0.9\",\"conn_id\":23,\"db\":\"shop\","
+                  "\"retcode\":1222,\"score\":") != std::string::npos);
+  CHECK(line.find("\"rules\":[\"union_select\"") != std::string::npos);
+  CHECK(line.find("\"query\":\"SELECT \\\"a\\\" FROM t") != std::string::npos);
+  CHECK(!line.empty() && line.back() == '\n' && line.find('\n') == line.size() - 1);
+}
+
+static Record make_rec(const char *q, int err, time_t ts, const char *msg = "") {
+  Record r;
+  r.ts = ts;
+  r.user = "app";
+  r.ip = "10.0.0.9";
+  r.error_code = err;
+  r.error_message = msg;
+  r.query = q;
+  return r;
+}
+
+static void test_queue_and_processor() {
+  // everything pushed is handled
+  {
+    DetectQueue q;
+    std::atomic<int> seen{0};
+    q.start(1 << 20, [&](Record &) { ++seen; });
+    for (int i = 0; i < 1000; ++i) q.push(make_rec("SELECT 1", 0, 0));
+    q.drain();
+    CHECK(seen == 1000 && q.handled() == 1000 && q.dropped() == 0);
+    q.stop();
+    CHECK(!q.push(make_rec("SELECT 1", 0, 0)));  // stopped
+  }
+  // a full queue drops instead of blocking
+  {
+    DetectQueue q;
+    std::mutex gate;
+    gate.lock();  // the worker blocks on its first record
+    q.start(sizeof(Record) * 3 + 64, [&](Record &) {
+      gate.lock();
+      gate.unlock();
+    });
+    int accepted = 0;
+    for (int i = 0; i < 20; ++i) accepted += q.push(make_rec("SELECT 1", 0, 0));
+    CHECK(q.dropped() > 0 && accepted + static_cast<int>(q.dropped()) == 20);
+    gate.unlock();
+    q.drain();
+    q.stop();
+  }
+
+  // processor: threshold, disabled rules, noise, session burst
+  Settings s;
+  std::vector<std::string> lines;
+  Processor p(s, "h", [&](std::string_view l) {
+    lines.emplace_back(l);
+    return true;
+  });
+  Record a = make_rec("SELECT * FROM t WHERE id=1 OR 1=1", 0, 100);
+  p.process(a);
+  Record b = make_rec("SELECT * FROM t WHERE id=1", 0, 100);
+  p.process(b);
+  CHECK(lines.size() == 1 && p.detections() == 1);
+  s.disabled = parse_rule_list("or_tautology", nullptr).to_ullong();
+  Record c = make_rec("SELECT * FROM t WHERE id=1 OR 1=1", 0, 101);
+  p.process(c);
+  CHECK(lines.size() == 1);
+  s.disabled = 0;
+  Record noise = make_rec("select $$", 1064, 101);
+  p.process(noise);
+  CHECK(lines.size() == 1);
+
+  const char *probe = "SELECT * FROM t ORDER BY 10";
+  const char *msg = "Unknown column '10' in 'order clause'";
+  lines.clear();
+  for (int i = 0; i < 5; ++i) {  // 35 each; the 5th in the window bursts
+    Record x = make_rec(probe, 1054, 200 + i, msg);
+    p.process(x);
+  }
+  CHECK(lines.size() == 1 && lines[0].find("session_burst") != std::string::npos);
+  s.session_burst = 0;  // off
+  lines.clear();
+  for (int i = 0; i < 10; ++i) {
+    Record x = make_rec(probe, 1054, 300 + i, msg);
+    p.process(x);
+  }
+  CHECK(lines.empty());
+  s.threshold = 30;
+  Record y = make_rec(probe, 1054, 400, msg);
+  p.process(y);
+  CHECK(lines.size() == 1);
 }
 
 /* ---------------- corpus ---------------- */
@@ -387,6 +533,8 @@ int main(int argc, char **argv) {
   test_tokenizer();
   test_detector();
   test_session();
+  test_json_and_masking();
+  test_queue_and_processor();
   std::printf("unit tests: %d passed, %d failed\n", g_passed, g_failed);
   return g_failed ? 1 : 0;
 }

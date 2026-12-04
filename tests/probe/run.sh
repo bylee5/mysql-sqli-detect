@@ -66,7 +66,7 @@ sql "INSTALL PLUGIN sqli_detect SONAME 'sqli_detect.so'"
 [ "$(sql "SELECT @@global.sqli_detect_enabled")" = 1 ] && ok "sqli_detect_enabled = ON" || bad "sqli_detect_enabled"
 # read the whole log first: 'docker logs | grep -q' fails under pipefail (SIGPIPE)
 errlog=$(docker logs $C 2>&1)
-grep -q "sqli_detect plugin 0.0.1 initialized" <<< "$errlog" && ok "init message in error log" || bad "init message"
+grep -q "sqli_detect plugin 0.1.0 initialized" <<< "$errlog" && ok "init message in error log" || bad "init message"
 
 sql "CREATE DATABASE shop; CREATE TABLE shop.t (id INT PRIMARY KEY, name VARCHAR(100));
      INSERT INTO shop.t VALUES (1,'a'),(2,'b');

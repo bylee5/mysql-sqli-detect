@@ -4,7 +4,7 @@ MySQL Community Server용 SQL Injection **탐지** 플러그인입니다. 감사
 
 - 대상: MySQL Community **8.4.7**, **9.7.4**, **26.10.0** / Amazon Linux 2023 (x86_64). 서버 버전마다 따로 빌드합니다
 - 라이선스: GPLv2 ([LICENSE](LICENSE))
-- 현재 버전: 0.0.1 (0단계: 골격. 탐지 기능은 아직 없음)
+- 현재 버전: 0.1.0 (개발 중. 문서는 5단계에서 정리)
 - 계획과 진행 상황: [PLAN.md](PLAN.md)
 
 ## 빌드
@@ -25,5 +25,7 @@ MYSQL_VERSION=26.10.0 bash scripts/build.sh   # MySQL 26.10.0용
 ## 테스트
 
 ```bash
-MYSQL_VERSION=8.4.7 bash tests/probe/run.sh   # 적재 확인 + 감사 이벤트 조사 → out/probe/
+UNIT_ONLY=1 bash scripts/build.sh                      # 단위 테스트 + 코퍼스 평가만
+MYSQL_VERSION=8.4.7 bash tests/integration/features.sh # 통합 테스트 (변수, 로그, 필터, 로테이션 등)
+MYSQL_VERSION=8.4.7 bash tests/probe/run.sh            # 감사 이벤트 조사 (0단계) → out/probe/
 ```
