@@ -1,0 +1,273 @@
+# MySQL SQL Injection 탐지 플러그인 (`sqli_detect`) 개발 계획
+
+> 문서 상태: v1 (결정 사항 반영, 착수 전)
+> 대상 서버: MySQL Community Server **8.4.7**, **9.7.4**, **26.10.0** / **Amazon Linux 2023** (x86_64)
+> 플러그인 이름: `sqli_detect`
+> 관련 프로젝트: [mysql-server-audit](https://github.com/bylee5/mysql-server-audit) (`server_audit`, 별도 저장소)
+
+---
+
+## 1. 배경 및 목표
+
+### 1.1 배경
+- MySQL Community에는 SQL Injection(SQLi) 공격을 서버 측에서 탐지하는 기능이 없다.
+- 감사 플러그인 API(`MYSQL_AUDIT_PLUGIN`)를 쓰면 서버가 실행한 모든 쿼리의 원문, 사용자, 접속 호스트, 실행 결과 에러 코드를 받을 수 있다.
+- 쿼리를 파라미터 바인딩 없이 문자열 연결로 만드는 애플리케이션은 SQLi에 취약하다. DB 서버에서 탐지하면 애플리케이션 종류와 관계없이 공격 시도를 한곳에서 볼 수 있다.
+
+### 1.2 목표
+1. Community 8.4.7 / 9.7.4 / 26.10.0에 `INSTALL PLUGIN` 또는 `--plugin-load-add`로 적재할 수 있는 **탐지 전용** 플러그인 개발
+2. 쿼리 텍스트 규칙 + **실행 결과 에러 코드** + **세션 단위 상관분석**으로 SQLi 시도를 탐지
+3. 탐지 결과를 JSON Lines 로그로 기록하여 수집기(Fluent Bit / CloudWatch Agent / Filebeat)와 바로 연동
+4. 서비스 영향 최소화: 탐지는 백그라운드 스레드에서 수행, 쿼리 스레드는 복사만 한다. 목표: sysbench OLTP 기준 TPS 저하 **3% 이내**
+5. 탐지 품질 목표: 공격 코퍼스 탐지율 **95% 이상**, 정상 코퍼스 및 sysbench 전체 실행에서 **오탐 0건**
+
+### 1.3 비목표 (1차 범위 제외)
+- **쿼리 차단(abort)**. 탐지만 한다. 오탐으로 서비스 쿼리가 실패하는 위험을 지지 않는다.
+- AWS RDS / Aurora 적용. RDS는 사용자 플러그인 설치를 허용하지 않는다. (RDS용 오프라인 로그 분석기는 6단계 선택 과제)
+- 바이너리 프로토콜(`COM_STMT_EXECUTE`) 검사. 바인딩된 파라미터는 구조적으로 injection이 불가능하고, 서버가 값을 채운 문장을 넘겨주므로 검사하면 오탐만 생긴다.
+- 감사 로그 기능. `server_audit`가 담당한다. 두 플러그인은 함께 적재할 수 있다.
+
+---
+
+## 2. 설계 결정
+
+| 결정 | 내용 | 이유 |
+|---|---|---|
+| `server_audit`과 분리 | 별도 플러그인, 별도 저장소 | RDS 호환 로그 포맷(10필드) 유지, 감사만 쓰는 사용자에게 탐지 비용을 지우지 않음, 탐지 규칙은 감사 기능보다 자주 바뀜, 탐지 엔진 장애가 감사에 영향을 주지 않음 |
+| 이벤트 | `MYSQL_AUDIT_GENERAL_STATUS`, `MYSQL_AUDIT_GENERAL_ERROR` (실행 후) + `MYSQL_AUDIT_COMMAND_START/END` (패킷 경계) | 탐지 전용이라 실행 전(`QUERY_START`)일 필요가 없음. 에러 코드를 탐지 신호로 쓸 수 있음. `server_audit`에서 검증된 지점. COMMAND 클래스는 다중 문장 패킷 판별용 ([docs/PHASE0.md](docs/PHASE0.md) 9·10번) |
+| 비동기 탐지 | 쿼리 스레드는 큐에 넣기만, 워커 스레드가 탐지 | 쿼리 지연 최소화. 큐가 가득 차면 버리고 카운트만 올린다(best-effort) |
+| 탐지된 것만 기록 | 임계값 이상만 로그에 쓴다 | 모든 쿼리를 쓰는 감사 로그보다 디스크 I/O가 훨씬 적음 |
+| 공통 코드 | `server_audit`의 `LogWriter`, `UserList`, 이스케이프·마스킹 함수를 복사(vendoring) | 별도 저장소라 직접 참조 불가. 출처 커밋을 기록하고 변경 사항을 추적한다 |
+
+---
+
+## 3. 아키텍처
+
+```
+[쿼리 스레드]  GENERAL_STATUS / GENERAL_ERROR
+   ├─ 필터: sqli_detect_enabled, 사용자(incl/excl), 명령 종류(Query만), 무시 목록
+   ├─ 레코드 복사: ts, user, host, ip, conn_id, db, retcode, query(최대 query_limit)
+   └─ 큐에 넣기 ── 가득 차면 버리고 Sqli_detect_dropped 증가 (쿼리 스레드는 절대 대기하지 않음)
+                         │
+[탐지 워커 스레드]  큐에서 꺼냄
+   ├─ 정규화 (주석·공백·대소문자, hex/CHAR() 디코딩)
+   ├─ 토큰화 (문자열 리터럴 경계 추적)
+   ├─ 규칙 평가 → 점수 합산
+   ├─ 에러 코드 신호 반영
+   ├─ 세션 상관분석 (같은 conn_id / user@host 의 최근 신호)
+   └─ score >= threshold 이면 JSON 한 줄 생성 (쿼리는 마스킹·길이 제한)
+                         │
+[LogWriter (server_audit에서 복사)]  sqli_detect.log  (로테이션, 디스크 풀 처리)
+```
+
+### 3.1 명령 구분
+- `general_command == "Query"`: 검사 대상 (텍스트 프로토콜, `COM_QUERY`)
+- `"Execute"`, `"Prepare"` 등: 제외 (1.3 참고). 단, SQL 문 `PREPARE s FROM '...'`은 `Query`로 들어오며 검사 대상이다.
+- 0단계에서 3개 버전 모두 확인했다 ([docs/PHASE0.md](docs/PHASE0.md)). SQL `EXECUTE s USING @a`는 `Query`로 들어오고 쿼리는 값이 채워진 실제 문장이다.
+- 에러 메시지는 STATUS가 아니라 `GENERAL_ERROR` 이벤트의 `general_command` 필드에 있다. 메시지가 필요한 신호(1054 `order clause` 등)는 ERROR 이벤트에서 스레드별로 보관했다가 STATUS에서 쓴다.
+
+### 3.1.1 다중 문장 패킷 (stacked query)
+- 한 `COM_QUERY`에 문장이 여러 개면 STATUS가 문장마다 따로 오고, 텍스트에는 그 문장만 들어 있다. 문장별 텍스트만으로는 stacked query를 알 수 없다.
+- `COMMAND_START(COM_QUERY)` ~ `COMMAND_END` 사이의 STATUS(`Query`) 수를 스레드별로 세어 2개 이상이면 `stacked` 신호를 붙인다.
+
+### 3.1.2 한계
+- 저장 프로시저 안의 문장은 GENERAL 이벤트가 없다(`CALL`만 보인다). 프로시저 안에서 `CONCAT`으로 만든 동적 SQL은 1차 범위에서 탐지하지 못한다. 필요하면 QUERY 클래스(`QUERY_NESTED_START`)를 검토한다.
+
+### 3.2 무시 목록 (알려진 노이즈)
+- `mysql` 8.4 / 9.7 / 26.10 클라이언트가 접속할 때마다 보내는 `select $$` (1064), `select @@version_comment limit 1`
+- 운영 중 오탐이 확인된 문장은 `sqli_detect_disabled_rules`로 규칙 단위로 끈다.
+
+---
+
+## 4. 탐지 로직
+
+### 4.1 쿼리 텍스트 규칙 (점수 합산)
+
+| 그룹 | 예 |
+|---|---|
+| `tautology` | `OR 1=1`, `' OR 'a'='a`, `OR 1 LIKE 1`, `OR TRUE` |
+| `union` | `UNION [ALL] SELECT`, `NULL,NULL,...` 반복 |
+| `comment_trunc` | 문자열을 닫은 직후의 `--`, `#`, `/*`, 버전 주석 `/*!50000...*/` |
+| `time_based` | `SLEEP()`, `BENCHMARK()` |
+| `error_based` | `EXTRACTVALUE`, `UPDATEXML`, `EXP(~(...))`, `GTID_SUBSET` |
+| `schema_probe` | `information_schema`, `mysql.user`, `@@version`, `DATABASE()`, `USER()` |
+| `file_access` | `LOAD_FILE`, `INTO OUTFILE`, `INTO DUMPFILE` |
+| `encoding` | 긴 hex 리터럴, `CHAR(..)` 연결, 마커 형태의 `CONCAT(0x..., ..., 0x...)` |
+| `stacked` | 한 `COM_QUERY` 패킷 안의 두 번째 이후 문장 (3.1.1, 패킷 경계로 판별) |
+
+- 규칙 하나만으로는 임계값을 넘지 않도록 점수를 배분한다. 예: `information_schema`는 정상 관리 쿼리에도 쓰이므로 단독으로는 낮은 점수.
+- 정규식 대신 토큰 기반으로 평가하여 문자열 리터럴 안의 키워드(예: `WHERE memo = 'union select'`)는 무시한다.
+
+### 4.2 에러 코드 신호
+
+| 에러 | 의미 |
+|---|---|
+| 1064 `ER_PARSE_ERROR` | 따옴표를 깨뜨리는 시도 |
+| 1222 `ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT` | UNION 컬럼 수 탐색 |
+| 1054 `ER_BAD_FIELD_ERROR` (`order clause`) | `ORDER BY n` 컬럼 수 탐색 |
+| 1105 XPATH 오류 | 에러 기반 데이터 추출 (메시지에 추출된 값이 들어 있음. 로그에 메시지를 남길 때 주의) |
+| 1690 `ER_DATA_OUT_OF_RANGE` | `EXP(~...)` 류 에러 기반 추출 |
+
+### 4.3 세션 상관분석
+- conn_id 및 user@host 별로 최근 N초 동안의 신호 수를 링 버퍼로 유지한다.
+- 짧은 시간에 신호가 반복되면 자동 스캐너(sqlmap 등) 패턴으로 보고 점수를 더한다.
+- 메모리 상한을 둔다(추적 키 최대 개수, 오래된 키부터 제거).
+
+### 4.4 libinjection 검토
+- 1단계에서 보조 신호로 붙였을 때 탐지율·오탐율이 개선되는지 코퍼스로 비교한 뒤 채택 여부를 정한다.
+- libinjection은 원래 쿼리 전체가 아니라 입력값 하나를 검사하도록 설계되었으므로 그대로 쓰면 오탐이 생길 수 있다.
+- 채택 시 BSD-3 라이선스(GPLv2와 호환), 현재 유지보수 상태와 최신 버전을 확인한다.
+
+---
+
+## 5. 로그와 변수
+
+### 5.1 로그 포맷 (JSON Lines)
+
+```json
+{"ts":"2026-12-04T10:12:20","serverhost":"db-01","user":"app","host":"10.0.0.9","conn_id":23,"db":"shop","retcode":1222,"score":85,"rules":["union","null_padding","err_1222"],"query":"SELECT * FROM item WHERE id='1' UNION SELECT NULL,NULL-- '"}
+```
+
+- 쿼리는 `server_audit`과 같은 방식으로 비밀번호를 마스킹하고, JSON 이스케이프 후 `sqli_detect_query_limit`을 넘지 않게 자른다.
+- 타임스탬프는 mysqld 로컬 시간대 (`server_audit`과 동일). UTC 옵션은 필요 시 추가.
+
+### 5.2 시스템 변수
+
+| 변수 | 기본값 | 동적 | 설명 |
+|---|---|---|---|
+| `sqli_detect_enabled` | `ON` | O | 탐지 켜기/끄기 |
+| `sqli_detect_threshold` | (1단계 튜닝 후 결정) | O | 이 점수 이상만 기록 |
+| `sqli_detect_incl_users` | (빈 값) | O | 검사할 사용자. 지정하면 `excl_users`보다 우선 |
+| `sqli_detect_excl_users` | (빈 값) | O | 제외할 사용자 (DBA, 배치 계정) |
+| `sqli_detect_disabled_rules` | (빈 값) | O | 끌 규칙 그룹 (쉼표 구분) |
+| `sqli_detect_query_limit` | `4096` | O | 검사·기록할 쿼리 최대 길이(바이트) |
+| `sqli_detect_file_path` | `sqli_detect.log` | O | 로그 파일 경로 (상대 경로는 datadir 기준) |
+| `sqli_detect_file_rotate_size` | `10000000` | O | 로테이션 크기 |
+| `sqli_detect_file_rotations` | `9` | O | 보관 파일 개수 |
+| `sqli_detect_file_rotate_now` | `OFF` | O | `ON`이면 즉시 로테이션 |
+| `sqli_detect_queue_size` | `65536` | X | 탐지 큐 길이(레코드 수) |
+
+### 5.3 상태 변수
+
+| 변수 | 설명 |
+|---|---|
+| `Sqli_detect_inspected` | 검사한 쿼리 수 |
+| `Sqli_detect_detections` | 탐지(기록)한 수 |
+| `Sqli_detect_dropped` | 큐가 가득 차서 검사하지 못한 수 |
+| `Sqli_detect_writes_failed` | 로그 쓰기 실패 수 |
+| `Sqli_detect_last_error` | 마지막 오류 메시지 |
+
+---
+
+## 6. 저장소 구성
+
+```
+sqlinjection/
+├─ PLAN.md
+├─ README.md
+├─ LICENSE                        # GPLv2 (서버와 링크되는 플러그인)
+├─ src/sqli_detect/
+│  ├─ CMakeLists.txt              # <mysql-source>/plugin/sqli_detect 로 마운트
+│  ├─ sqli_detect.cc              # 플러그인 진입점, 변수, 이벤트 처리
+│  ├─ detect_queue.{h,cc}         # 쿼리 스레드 → 워커 큐
+│  ├─ engine/                     # MySQL 의존 없음, 단독 단위 테스트 가능
+│  │  ├─ normalizer.{h,cc}
+│  │  ├─ tokenizer.{h,cc}
+│  │  ├─ rules.{h,cc}
+│  │  ├─ scorer.{h,cc}
+│  │  └─ session_tracker.{h,cc}
+│  └─ common/                     # server_audit에서 복사 (VENDORED.md에 출처 커밋 기록)
+│     ├─ audit_log_writer.{h,cc}
+│     ├─ audit_format.{h,cc}      # UserList, 마스킹, 이스케이프 부분
+│     └─ VENDORED.md
+├─ docker/
+│  ├─ build.Dockerfile            # AL2023 + MySQL 소스 (server_audit 방식)
+│  └─ vulnapp.Dockerfile          # 테스트용 취약 웹앱
+├─ scripts/
+│  └─ build.sh                    # MYSQL_VERSION 별 빌드 + 단위 테스트
+└─ tests/
+   ├─ unit/                       # 엔진 단위 테스트
+   ├─ corpus/attack/              # 공격 페이로드 (기법 라벨 포함)
+   ├─ corpus/benign/              # 정상 쿼리
+   ├─ integration/                # 플러그인 적재, 변수, 로그 검증
+   ├─ sqlmap/                     # sqlmap → vulnapp → MySQL 시나리오
+   └─ perf/                       # sysbench 성능 측정
+```
+
+### 6.1 vendoring 규칙
+- 출처: `bylee5/mysql-server-audit` 커밋 `7fc8872` (2026-12-04)
+- 복사한 파일의 변경은 최소화하고, 변경하면 `VENDORED.md`에 기록한다.
+- `server_audit` 쪽에서 버그가 고쳐지면 `VENDORED.md`를 보고 반영 여부를 판단한다.
+- 이름 충돌 방지: 두 플러그인이 같은 mysqld에 적재되므로 복사한 코드는 `sqli_detect` 네임스페이스로 감싼다.
+
+---
+
+## 7. 빌드
+
+- `server_audit`과 같은 방식: AL2023 Docker 이미지에 해당 버전 MySQL 소스를 받아 한 번 configure해 두고, 이후에는 플러그인 타깃만 컴파일한다.
+- `MYSQL_VERSION=8.4.7|9.7.4|26.10.0 bash scripts/build.sh` → `out/mysql-<버전>/sqli_detect.so`
+- 플러그인은 서버와 같은 버전의 소스로 빌드해야 한다.
+- 엔진 단위 테스트는 같은 컨테이너에서 g++로 빌드·실행한다.
+
+---
+
+## 8. 테스트 (모두 Docker)
+
+| 종류 | 내용 | 통과 기준 |
+|---|---|---|
+| 엔진 단위 테스트 | 정규화·토큰화·규칙별 테스트, 코퍼스 탐지율/오탐율 리포트 | 탐지율 ≥ 95%, 정상 코퍼스 오탐 0건 |
+| 통합 테스트 | MySQL 컨테이너에 플러그인 적재, 변수 동적 변경, 로그 내용, 로테이션, 사용자 필터, 무시 목록, 바이너리 프로토콜 제외 | 전체 통과 |
+| sqlmap 시나리오 | 외부와 차단된 Docker 내부 네트워크에서 sqlmap → 취약 웹앱 → MySQL. 기법(`B/E/U/S/T/Q`)별, `--tamper` 조합별로 실행 | 기법별 탐지 확인, 결과표 작성 |
+| 오탐 | sysbench OLTP 전체 실행, `server_audit` 테스트 시나리오 재사용 | 탐지 0건 |
+| 성능 | sysbench, 플러그인 없음 / 적재(OFF) / 적재(ON) 비교 | TPS 저하 ≤ 3% |
+| 큐 포화 | 큐를 작게 하고 고부하 | 쿼리 지연 없음, `dropped` 집계 정확 |
+| sanitizer | ASAN+UBSAN, TSAN 빌드로 단위·통합·동시 부하 | 플러그인 관련 보고 0건 |
+| 버전 | 8.4.7 / 9.7.4 / 26.10.0 | 모두 통과 |
+
+### 8.1 코퍼스
+- 공격: 공개 SQLi 페이로드 목록 + sqlmap 시나리오에서 수집한 실제 쿼리. 기법 라벨을 붙인다.
+- 정상: sysbench 쿼리, ORM 스타일 쿼리, 주석·따옴표·`information_schema`가 들어간 정상 관리 쿼리, `mysql` 클라이언트 자동 쿼리.
+- 코퍼스 출처와 라이선스를 `tests/corpus/README.md`에 기록한다.
+
+### 8.2 테스트 환경 주의
+- 취약 웹앱과 sqlmap은 `internal: true` Docker 네트워크에서만 실행하고, 포트를 호스트에 공개하지 않는다.
+- sqlmap은 이 테스트 환경 외의 시스템에 사용하지 않는다.
+
+---
+
+## 9. 단계
+
+| 단계 | 작업 | 완료 기준 |
+|---|---|---|
+| 0 | 저장소 골격, Docker 빌드 환경, 빈 플러그인 적재 확인. 8.4.7에서 `general_command` 값과 에러 시 쿼리 텍스트 확인 | 3개 버전에서 `INSTALL PLUGIN` 성공, 확인 결과 기록 |
+| 1 | 탐지 엔진 (정규화, 토큰화, 규칙, 점수) + 코퍼스 + 단위 테스트. libinjection 비교 | 탐지율·오탐 기준 충족, threshold 기본값 결정 |
+| 2 | 플러그인: 큐, 워커, `LogWriter` 연동, 시스템·상태 변수 | 통합 테스트 통과 |
+| 3 | 에러 코드 신호, 세션 상관분석, sqlmap 시나리오 | 기법별 탐지 결과표 |
+| 4 | 성능, 큐 포화, sanitizer, 3개 버전 검증 | 8장 기준 충족 |
+| 5 | 문서 (README, 설치, 운영 가이드, 오탐 튜닝 가이드), 릴리스 0.1.0 | 릴리스 산출물 |
+| 6 | (선택) 같은 엔진으로 RDS 감사 로그(`MARIADB_AUDIT_PLUGIN` 포맷) 오프라인 분석 CLI | RDS 로그 샘플 분석 |
+
+---
+
+## 10. 위험과 대응
+
+| 위험 | 대응 |
+|---|---|
+| 플러그인 버그로 mysqld 장애 | 쿼리 스레드 작업 최소화, 예외를 밖으로 던지지 않음, sanitizer 검증, 운영은 테스트 인스턴스 검증 후 적용 |
+| 오탐이 많아 로그가 무시됨 | 정상 코퍼스와 sysbench 오탐 0건 기준, 규칙 단위 끄기, 단독 규칙으로는 임계값을 넘지 않게 점수 배분 |
+| 우회 기법에 의한 탐지 누락 | 정규화 단계 강화, sqlmap `--tamper` 시나리오로 측정, 에러 코드·세션 신호로 보완 |
+| 탐지 워커가 부하를 못 따라감 | 큐 포화 시 버림 + 집계, 워커 처리량 측정, 필요 시 워커 수를 늘림 |
+| 로그에 민감정보 노출 | 비밀번호 마스킹, 로그 파일 권한 0640, 쿼리 길이 제한 |
+| vendoring 코드와 원본의 차이 | `VENDORED.md`에 출처 커밋과 변경 기록 |
+
+---
+
+## 11. 진행 상황
+
+- 2026-12-04: 계획 수립. 결정 사항: 탐지 전용, 이름 `sqli_detect`, 별도 저장소, AL2023 빌드, Docker 테스트.
+- 2026-12-04: **0단계 완료** ([docs/PHASE0.md](docs/PHASE0.md))
+  - 저장소 골격, AL2023 빌드 이미지(`sqli-detect-build:<버전>`), `scripts/build.sh`
+  - 골격 플러그인 0.0.1: `sqli_detect_enabled`, `Sqli_detect_inspected`. 3개 버전에서 `--plugin-load-add`, `UNINSTALL`/`INSTALL PLUGIN` 확인 (`tests/probe/run.sh` 8/8)
+  - 조사 도구: `sqli_probe` 플러그인, `sd_client` (다중 문장, 바이너리 프로토콜)
+  - 3개 버전의 이벤트가 같음. 설계 반영: COMMAND 클래스로 다중 문장 판별(3.1.1), 에러 메시지는 ERROR 이벤트에서 보관(3.1), 저장 프로시저 내부 문장은 1차 범위 밖(3.1.2)
+  - 빌드 이미지는 한 번에 한 버전씩 만든다 (동시에 만들다가 Docker VM 6GB가 재시작됨)
