@@ -33,7 +33,7 @@ MSYS_NO_PATHCONV=1 docker run --rm \
   "$IMAGE" bash -euo pipefail -c '
     echo "== unit tests"
     P=/src/mysql-server/plugin/sqli_detect
-    g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -I$P \
+    g++ -std=c++17 -O2 -g -Wall -Wextra -Werror -pthread -I$P \
         /tests/unit/test_main.cc $P/engine/tokenizer.cc $P/engine/detector.cc \
         $P/engine/session_tracker.cc $P/detect_queue.cc $P/processor.cc \
         $P/common/vendor_format.cc \

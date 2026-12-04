@@ -26,7 +26,13 @@ PASS=0
 FAIL=0
 SEQ=0
 
-[ -f "$OUT/sqli_detect.so" ] || { echo "missing $OUT/sqli_detect.so: run MYSQL_VERSION=$MYSQL_VERSION bash scripts/build.sh"; exit 1; }
+# SO, DOCKER_RUN_ARGS, MYSQL_ENTRYPOINT_ARGS, WAIT_ROUNDS: used by
+# tests/integration/sanitize.sh to run an instrumented plugin
+SO="${SO:-$OUT/sqli_detect.so}"
+WAIT_ROUNDS="${WAIT_ROUNDS:-100}"
+read -r -a RUN_ARGS <<< "${DOCKER_RUN_ARGS:-}"
+read -r -a ENTRY_ARGS <<< "${MYSQL_ENTRYPOINT_ARGS:-}"
+[ -f "$SO" ] || { echo "missing $SO: run MYSQL_VERSION=$MYSQL_VERSION bash scripts/build.sh"; exit 1; }
 
 ok()  { PASS=$((PASS+1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL $1"; }
@@ -61,9 +67,9 @@ if ! docker image inspect $CLIENT_IMAGE >/dev/null 2>&1; then
 fi
 
 docker rm -f $C >/dev/null 2>&1
-docker run -d --name $C -e MYSQL_ROOT_PASSWORD=root \
-  -v "$OUT/sqli_detect.so:$PLUGIN_DIR/sqli_detect.so:ro" \
-  mysql:$MYSQL_VERSION --log-error-verbosity=3 \
+docker run -d --name $C -e MYSQL_ROOT_PASSWORD=root "${RUN_ARGS[@]}" \
+  -v "$SO:$PLUGIN_DIR/sqli_detect.so:ro" \
+  mysql:$MYSQL_VERSION "${ENTRY_ARGS[@]}" --log-error-verbosity=3 \
   --plugin-load-add=sqli_detect.so >/dev/null
 cleanup() {
   if [ "$(docker inspect -f '{{.State.Running}}' $C 2>/dev/null)" != true ]; then
@@ -74,7 +80,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for _ in $(seq 1 100); do sql "SELECT 1" >/dev/null && break; sleep 3; done
+for _ in $(seq 1 "$WAIT_ROUNDS"); do sql "SELECT 1" >/dev/null && break; sleep 3; done
 sql "SELECT 1" >/dev/null || { echo "server did not start"; docker logs $C 2>&1 | tail -20; exit 1; }
 
 sql "CREATE DATABASE shop; CREATE TABLE shop.t (id INT PRIMARY KEY, name VARCHAR(100));

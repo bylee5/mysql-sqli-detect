@@ -268,6 +268,11 @@ sqlinjection/
 ## 11. 진행 상황
 
 - 2026-12-04: 계획 수립. 결정 사항: 탐지 전용, 이름 `sqli_detect`, 별도 저장소, AL2023 빌드, Docker 테스트.
+- 2026-12-04: **3단계 완료** ([docs/sqlmap-mysql-8.4.7.md](docs/sqlmap-mysql-8.4.7.md))
+  - `tests/sqlmap/`: 일부러 취약하게 만든 앱(숫자·문자열·LIKE·blind·ORDER BY·다중 문장 6개 엔드포인트)과 sqlmap 1.10.12. 세 컨테이너는 `--internal` 네트워크에만 붙고 포트를 열지 않는다
+  - 18개 시나리오(기법별, level 5, 덤프, tamper 5종, `--hex`)에서 sqlmap은 모두 주입에 성공했고, 플러그인은 서로 다른 주입 문장 1123개 중 **1081개(96.3%)**를 기록했다. 시나리오마다 처음 수 초 안에 기록이 시작된다. 주입 전 정상 요청 50건 탐지 0건, 버림 0건
+  - 첫 실행(82.5%)에서 찾은 누락을 규칙 3개로 보완: `fingerprint`(DBMS 식별 탐침), `sqlmap_marker`(`0x71...71` 결과 표지), `paren_unbalanced`. 괄호로 감싼 상수 비교(`AND (4257)=4257`)도 `literal_compare`로 처리. 코퍼스 결과는 그대로(must 100%, 오탐 0)
+  - 남은 누락: 각 실행 첫 휴리스틱 탐침 1~2개(점수 45, 세션 신호가 쌓이기 전), `AURORA_VERSION()`, `CONVERT(n USING ..)`, 문자열 리터럴 안에 갇혀 실제로는 주입되지 않은 페이로드
 - 2026-12-04: **2단계 완료** (플러그인 0.1.0)
   - 세션 스레드는 복사만 하고 큐(`detect_queue`)에 넣는다. 워커 1개가 엔진 실행, 세션 상관분석, JSON 기록(`processor`)
   - `LogWriter` vendoring (`common/`, `VENDORED.md`), 시스템 변수 14개, 상태 변수 6개 (5장)
@@ -275,7 +280,7 @@ sqlinjection/
   - 발견·수정: `stacked` 규칙 단독(정상 다중 문장 패킷)이 세션 신호로 세어져 다중 문장을 쓰는 앱이 `session_burst`로 오탐될 수 있었다. 세션 신호 점수에서 `stacked`를 뺀다
   - 비밀번호 문장(`CREATE USER ... IDENTIFIED BY`)은 서버가 다시 쓴 문장을 넘겨주므로 주석 속 공격 문자열로 탐지되지 않았고, 평문 비밀번호가 로그에 남지 않음을 확인
 - 2026-12-04: **1단계 완료**
-  - 탐지 엔진 `src/sqli_detect/engine/`: `tokenizer` (정규화 포함: 버전 주석은 코드로, 대소문자 무시, 주석 정보 수집), `detector` (규칙 42개 + 점수 합산, 계획의 rules/scorer), `session_tracker`
+  - 탐지 엔진 `src/sqli_detect/engine/`: `tokenizer` (정규화 포함: 버전 주석은 코드로, 대소문자 무시, 주석 정보 수집), `detector` (규칙 42개, 3단계에서 45개 + 점수 합산, 계획의 rules/scorer), `session_tracker`
   - 코퍼스 `tests/corpus/`: 공격 368건(취약 쿼리 템플릿 × 페이로드), 정상 932건(sysbench, ORM, 앱, 관리, 덤프, 분석). MySQL 8.4.7에서 실제로 실행해 에러 코드와 메시지를 붙였다 (`annotate.sh`)
   - 결과: `must` 321/321 (100%), 정상 오탐 0/932, `weak`(단독 탐침) 6/47 (세션 상관분석 대상). 기본 임계값 50
   - 주의: 코퍼스와 규칙을 함께 만들었으므로 이 수치는 낙관적이다. 독립 검증은 3단계 sqlmap 시나리오

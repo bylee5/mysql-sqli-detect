@@ -55,6 +55,7 @@ enum Rule : unsigned {
   // schema / system information
   R_SCHEMA_PROBE,       // information_schema, mysql.user
   R_SYSINFO,            // VERSION(), USER(), DATABASE(), @@version
+  R_FINGERPRINT,        // AND QUARTER(NULL) IS NULL, AND VERSION() LIKE 0x25..
   // blind
   R_BLIND_SUBQUERY,     // AND (SELECT ...)
   R_BLIND_EXTRACT,      // ASCII(SUBSTRING((SELECT ..),1,1)), LENGTH(DATABASE())
@@ -64,11 +65,13 @@ enum Rule : unsigned {
   // encoding / obfuscation
   R_CHAR_OBFUSCATION,   // CHAR(117,110,105)
   R_CONCAT_MARKER,      // CONCAT(0x71787a71, (SELECT ..), ..)
+  R_SQLMAP_MARKER,      // 0x71707a7071 ('qpzpq': sqlmap's result marker)
   // stacked
   R_STACKED,            // 2nd+ statement of a multi-statement packet
   R_SEMICOLON_CHAIN,    // '; DROP TABLE ...' in a statement that failed
   // quotes
   R_UNTERMINATED_STRING,
+  R_PAREN_UNBALANCED,   // more ')' than '(' : 1) ORDER BY 1-- -
   // server result
   R_ERR_PARSE,          // 1064
   R_ERR_UNION_COLS,     // 1222

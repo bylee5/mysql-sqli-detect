@@ -10,6 +10,7 @@
      unit_tests --corpus attack.tsv benign.tsv   corpus report; fails when
                                                  the targets are missed
      unit_tests --explain "<query>" [errno] [msg]
+     unit_tests --bench attack.tsv benign.tsv    detection worker throughput
 */
 
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 
 #include "common/vendor_format.h"
@@ -126,6 +128,17 @@ struct Case {
 
 static void test_detector() {
   const Case cases[] = {
+      // sqlmap misses found in phase 3
+      {"SELECT id FROM items WHERE id=1 AND (4257)=4257", 0, "", true, "literal_compare"},
+      {"SELECT id FROM items WHERE id=1 AND QUARTER(NULL) IS NULL", 0, "", true, "fingerprint"},
+      {"SELECT id FROM items WHERE id=1 AND (QUARTER(NULL) XOR 3826) IS NULL", 0, "", true, "fingerprint"},
+      {"SELECT id FROM items WHERE id=1 AND VERSION() LIKE 0x255469444225", 0, "", true, "fingerprint"},
+      {"SELECT id FROM items WHERE id=1 AND @@VERSION_COMMENT LIKE 0x25446f72697325", 0, "", true, "fingerprint"},
+      {"SELECT id FROM items WHERE id=(SELECT CONCAT(0x71707a7071,(ELT(2242=2242,1)),0x71786a7a71))", 0, "", true, "sqlmap_marker"},
+      {"SELECT id FROM items WHERE id=1) ORDER BY 1-- -", 1064, "", true, "paren_unbalanced"},
+      {"SELECT id FROM items WHERE id=1)\")'.).(..", 1064, "", true, "paren_unbalanced"},
+      {"SELECT id FROM items WHERE deleted_at IS NULL AND COALESCE(note, '') = ''", 0, "", false, nullptr},
+      {"SELECT VERSION() LIKE '8.%'", 0, "", false, nullptr},
       // tautologies
       {"SELECT * FROM users WHERE name='' OR '1'='1'", 0, "", true, "or_tautology"},
       {"SELECT * FROM users WHERE id=1 OR 1=1", 0, "", true, "or_tautology"},
@@ -526,9 +539,48 @@ static int explain(int argc, char **argv) {
   return 0;
 }
 
+// Worker throughput: the full pipeline of the detection worker (engine,
+// session tracking, JSON formatting of detections) over the corpus.
+static int bench(const char *attack_path, const char *benign_path) {
+  std::vector<Row> attack, benign;
+  if (!load(attack_path, &attack) || !load(benign_path, &benign)) return 2;
+  Settings s;
+  size_t out_bytes = 0;
+  Processor p(s, "bench", [&](std::string_view l) {
+    out_bytes += l.size();
+    return true;
+  });
+  for (const auto *set : {&benign, &attack}) {
+    size_t n = 0, bytes = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    double secs = 0;
+    while (secs < 2.0) {
+      for (const Row &r : *set) {
+        Record rec;
+        rec.ts = static_cast<time_t>(n / 1000);
+        rec.user = "app";
+        rec.ip = "10.0.0.1";
+        rec.error_code = r.err;
+        rec.error_message = r.msg;
+        rec.query = r.query;
+        bytes += r.query.size();
+        p.process(rec);
+        ++n;
+      }
+      secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    }
+    std::printf("%s: %.0f statements/s, %.1f MB/s of query text, %.2f us/statement\n",
+                set == &benign ? "benign" : "attack", n / secs, bytes / secs / 1e6,
+                secs * 1e6 / n);
+  }
+  return out_bytes > 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
   if (argc >= 4 && std::string(argv[1]) == "--corpus")
     return corpus(argv[2], argv[3]);
+  if (argc >= 4 && std::string(argv[1]) == "--bench")
+    return bench(argv[2], argv[3]);
   if (argc >= 3 && std::string(argv[1]) == "--explain") return explain(argc, argv);
   test_tokenizer();
   test_detector();

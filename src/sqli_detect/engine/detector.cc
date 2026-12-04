@@ -6,6 +6,7 @@
 
 #include "detector.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -42,15 +43,18 @@ const RuleInfo kRules[R_COUNT] = {
     {"error_name_const", "error", 40},
     {"schema_probe", "schema", 10},
     {"sysinfo", "schema", 10},
+    {"fingerprint", "schema", 50},
     {"blind_subquery", "blind", 25},
     {"blind_extract", "blind", 50},
     {"file_read", "file", 50},
     {"file_write", "file", 50},
     {"char_obfuscation", "encoding", 30},
     {"concat_marker", "encoding", 35},
+    {"sqlmap_marker", "encoding", 50},
     {"stacked", "stacked", 30},
     {"semicolon_chain", "stacked", 35},
     {"unterminated_string", "quote", 25},
+    {"paren_unbalanced", "quote", 20},
     {"err_parse", "errcode", 20},
     {"err_union_cols", "errcode", 40},
     {"err_order_by", "errcode", 35},
@@ -415,7 +419,7 @@ bool sysinfo_at(const Toks &t, size_t m) {
     for (std::string_view name :
          {"version", "version_compile_os", "version_compile_machine",
           "datadir", "hostname", "basedir", "tmpdir", "secure_file_priv",
-          "plugin_dir"})
+          "plugin_dir", "version_comment"})
       if (ieq(v, name)) return true;
   }
   return false;
@@ -449,6 +453,42 @@ size_t first_word(const Toks &t) {
   return t.size();
 }
 
+// DBMS fingerprinting right after AND / OR (sqlmap, --fingerprint):
+//   QUARTER(NULL) IS NULL, (QUARTER(NULL) XOR 3826) IS NULL,
+//   VERSION() LIKE 0x25..., @@VERSION_COMMENT LIKE '%MariaDB%'
+bool fingerprint_at(const Toks &t, size_t j) {
+  const size_t n = t.size();
+  if (j + 2 >= n) return false;
+  if (t[j].is(TokType::Word) && t[j + 1].is(TokType::LParen) && !t[j].word("SELECT")) {
+    // fn(NULL[, NULL]) followed by IS [NOT] NULL within a few tokens
+    size_t m = j + 2;
+    bool nulls = false;
+    for (; m < n && !t[m].is(TokType::RParen); ++m) {
+      if (t[m].word("NULL")) nulls = true;
+      else if (!t[m].is(TokType::Comma)) { nulls = false; break; }
+    }
+    if (nulls && m < n) {
+      for (size_t q = m + 1; q + 1 < n && q < m + 7; ++q) {
+        if (t[q].word("IS")) {
+          const size_t w = t[q + 1].word("NOT") ? q + 2 : q + 1;
+          if (w < n && t[w].word("NULL")) return true;
+          break;
+        }
+        if (t[q].word("AND") || t[q].word("OR")) break;
+      }
+    }
+  }
+  if (sysinfo_at(t, j)) {
+    size_t m = j + 1;
+    if (t[j].is(TokType::Word)) m = close_paren(t, j + 1) + 1;
+    if (m + 1 < n && (t[m].op("=") || word_in(t[m], {"LIKE", "RLIKE", "REGEXP"})) &&
+        (t[m + 1].is(TokType::Hex) || t[m + 1].is(TokType::String) ||
+         t[m + 1].is(TokType::Number)))
+      return true;
+  }
+  return false;
+}
+
 void conditions(const Toks &t, Result &r, const RuleSet &dis) {
   int between = 0;
   for (size_t i = 0; i < t.size(); ++i) {
@@ -472,8 +512,15 @@ void conditions(const Toks &t, Result &r, const RuleSet &dis) {
     if (j > i + 1 && j < t.size() && t[j].word("SELECT"))
       r.add(R_BLIND_SUBQUERY, dis);
 
-    // j skips parentheses before the condition: OR ('1'='1
-    const Cond c = literal_condition(t, j);
+    if (fingerprint_at(t, j)) r.add(R_FINGERPRINT, dis);
+
+    // AND (4257)=4257: the parentheses belong to the literal; else j skips
+    // parentheses before the condition: OR ('1'='1
+    Cond c = literal_condition(t, i + 1);
+    if (!c.ok || c.bare) {
+      const Cond c2 = literal_condition(t, j);
+      if (c2.ok) c = c2;
+    }
     if (!c.ok) continue;
     if (is_or && c.truth == 1)
       r.add(R_OR_TAUTOLOGY, dis);
@@ -602,12 +649,25 @@ void functions(const Toks &t, const Input &in, Result &r, const RuleSet &dis) {
   const size_t n = t.size();
   bool floor_rand = false, group_by = false, count = false;
   int char_calls = 0;
+  int depth = 0;
   for (size_t i = 0; i < n; ++i) {
     const Token &k = t[i];
     if (k.is(TokType::String) && k.unterminated)
       r.add(R_UNTERMINATED_STRING, dis);
     if (sysinfo_at(t, i)) r.add(R_SYSINFO, dis);
     if (schema_at(t, i)) r.add(R_SCHEMA_PROBE, dis);
+    if (k.is(TokType::LParen)) ++depth;
+    if (k.is(TokType::RParen) && --depth < 0) {
+      r.add(R_PAREN_UNBALANCED, dis);
+      depth = 0;
+    }
+    if (k.is(TokType::Hex)) {
+      // sqlmap brackets extracted values with 'q' + 3 letters + 'q'
+      const std::string v = hex_decode(k.text);
+      if (v.size() == 5 && v[0] == 'q' && v[4] == 'q' &&
+          std::all_of(v.begin(), v.end(), [](char ch) { return ch >= 'a' && ch <= 'z'; }))
+        r.add(R_SQLMAP_MARKER, dis);
+    }
 
     if (k.is(TokType::Semicolon) && i + 1 < n &&
         word_in(t[i + 1], {"SELECT", "INSERT", "UPDATE", "DELETE", "DROP",
