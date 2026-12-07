@@ -8,7 +8,7 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-IMAGE="sqli-detect-build:${MYSQL_VERSION:-8.4.7}"
+IMAGE="sqli-detect-build:${MYSQL_VERSION:-8.4.13}"
 REF="${LIBINJECTION_REF:-main}"
 
 docker run --rm -v "$ROOT/tests:/tests:ro" "$IMAGE" bash -euo pipefail -c '

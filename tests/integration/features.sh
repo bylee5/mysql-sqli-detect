@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Phase 2 integration test: sqli_detect loaded into the real server.
 #
-#   MYSQL_VERSION=8.4.7 bash tests/integration/features.sh   (after scripts/build.sh)
+#   MYSQL_VERSION=8.4.13 bash tests/integration/features.sh   (after scripts/build.sh)
 #
 # Starts mysql:<version> with sqli_detect.so and checks loading, every system
 # and status variable, the JSON detection record, user filters, disabled
@@ -15,7 +15,7 @@ set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 # keep a copy of the output; bash scripts/results.sh collects the copies
 RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/integration-mysql-$MYSQL_VERSION.txt}"
 mkdir -p "$(dirname "$RESULT_FILE")"

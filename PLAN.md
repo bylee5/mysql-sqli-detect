@@ -1,7 +1,7 @@
 # MySQL SQL Injection 탐지 플러그인 (`sqli_detect`) 개발 계획
 
 > 문서 상태: v1 (결정 사항 반영, 착수 전)
-> 대상 서버: MySQL Community Server **8.4.7**, **9.7.4**, **26.10.0** / **Amazon Linux 2023** (x86_64)
+> 대상 서버: MySQL Community Server **8.4.13**, **9.7.4**, **26.10.0** / **Amazon Linux 2023** (x86_64)
 > 플러그인 이름: `sqli_detect`
 > 관련 프로젝트: [mysql-server-audit](https://github.com/bylee5/mysql-server-audit) (`server_audit`, 별도 저장소)
 
@@ -15,7 +15,7 @@
 - 쿼리를 파라미터 바인딩 없이 문자열 연결로 만드는 애플리케이션은 SQLi에 취약하다. DB 서버에서 탐지하면 애플리케이션 종류와 관계없이 공격 시도를 한곳에서 볼 수 있다.
 
 ### 1.2 목표
-1. Community 8.4.7 / 9.7.4 / 26.10.0에 `INSTALL PLUGIN` 또는 `--plugin-load-add`로 적재할 수 있는 **탐지 전용** 플러그인 개발
+1. Community 8.4.13 / 9.7.4 / 26.10.0에 `INSTALL PLUGIN` 또는 `--plugin-load-add`로 적재할 수 있는 **탐지 전용** 플러그인 개발
 2. 쿼리 텍스트 규칙 + **실행 결과 에러 코드** + **세션 단위 상관분석**으로 SQLi 시도를 탐지
 3. 탐지 결과를 JSON Lines 로그로 기록하여 수집기(Fluent Bit / CloudWatch Agent / Filebeat)와 바로 연동
 4. 서비스 영향 최소화: 탐지는 백그라운드 스레드에서 수행, 쿼리 스레드는 복사만 한다. 목표: sysbench OLTP 기준 TPS 저하 **3% 이내**
@@ -208,7 +208,7 @@ sqlinjection/
 ## 7. 빌드
 
 - `server_audit`과 같은 방식: AL2023 Docker 이미지에 해당 버전 MySQL 소스를 받아 한 번 configure해 두고, 이후에는 플러그인 타깃만 컴파일한다.
-- `MYSQL_VERSION=8.4.7|9.7.4|26.10.0 bash scripts/build.sh` → `out/mysql-<버전>/sqli_detect.so`
+- `MYSQL_VERSION=8.4.13|9.7.4|26.10.0 bash scripts/build.sh` → `out/mysql-<버전>/sqli_detect.so`
 - 플러그인은 서버와 같은 버전의 소스로 빌드해야 한다.
 - 엔진 단위 테스트는 같은 컨테이너에서 g++로 빌드·실행한다.
 
@@ -225,7 +225,7 @@ sqlinjection/
 | 성능 | sysbench, 플러그인 없음 / 적재(OFF) / 적재(ON) 비교 | TPS 저하 ≤ 3% |
 | 큐 포화 | 큐를 작게 하고 고부하 | 쿼리 지연 없음, `dropped` 집계 정확 |
 | sanitizer | ASAN+UBSAN, TSAN 빌드로 단위·통합·동시 부하 | 플러그인 관련 보고 0건 |
-| 버전 | 8.4.7 / 9.7.4 / 26.10.0 | 모두 통과 |
+| 버전 | 8.4.13 / 9.7.4 / 26.10.0 | 모두 통과 |
 
 ### 8.1 코퍼스
 - 공격: 공개 SQLi 페이로드 목록 + sqlmap 시나리오에서 수집한 실제 쿼리. 기법 라벨을 붙인다.

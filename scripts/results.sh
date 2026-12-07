@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 R="$ROOT/out/results"
 mkdir -p "$R"
 S="$R/DETAILS.md"
-VERSIONS="8.4.7 9.7.4 26.10.0"
+VERSIONS="8.4.13 9.7.4 26.10.0"
 
 when() { date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null; }
 # link relative to out/results
@@ -74,7 +74,7 @@ echo
 
 echo "## 3. sqlmap (tests/sqlmap/run.sh)"
 echo
-f="$ROOT/out/sqlmap/mysql-8.4.7/report.md"
+f="$ROOT/out/sqlmap/mysql-8.4.13/report.md"
 if [ -f "$f" ]; then
   echo "$(link "$f") — $(when "$f")"
   echo
@@ -86,18 +86,18 @@ echo
 
 echo "## 4. Performance (tests/perf/run.sh)"
 echo
-excerpt "$ROOT/out/perf/mysql-8.4.7/summary.txt" "."
-echo "Raw runs: $( [ -f "$ROOT/out/perf/mysql-8.4.7/results.csv" ] && link "$ROOT/out/perf/mysql-8.4.7/results.csv")"
+excerpt "$ROOT/out/perf/mysql-8.4.13/summary.txt" "."
+echo "Raw runs: $( [ -f "$ROOT/out/perf/mysql-8.4.13/results.csv" ] && link "$ROOT/out/perf/mysql-8.4.13/results.csv")"
 echo
 
 echo "## 5. Queue saturation (tests/perf/saturation.sh)"
 echo
-excerpt "$ROOT/out/perf/mysql-8.4.7/saturation.txt" "."
+excerpt "$ROOT/out/perf/mysql-8.4.13/saturation.txt" "."
 
 echo "## 6. Sanitizers (scripts/sanitize.sh, tests/integration/sanitize.sh)"
 echo
 for kind in asan tsan; do
-  d="$ROOT/out/sanitize/mysql-8.4.7/logs-$kind"
+  d="$ROOT/out/sanitize/mysql-8.4.13/logs-$kind"
   echo "### $kind"
   echo
   if [ -d "$d" ]; then
@@ -107,11 +107,11 @@ for kind in asan tsan; do
     echo
   fi
 done
-excerpt "$R/sanitize-mysql-8.4.7.txt" "^#####|passed,|FAIL|ACTIVE|transactions:|config changes|Sqli_detect_(dropped|detections|inspected)|clean shutdown|report files|ok:|failed checks"
+excerpt "$R/sanitize-mysql-8.4.13.txt" "^#####|passed,|FAIL|ACTIVE|transactions:|config changes|Sqli_detect_(dropped|detections|inspected)|clean shutdown|report files|ok:|failed checks"
 
 echo "## 7. Offline scanner (tests/scan/run.sh)"
 echo
-excerpt "$R/scan-mysql-8.4.7.txt" "ok |FAIL|lines [0-9]|injected statements|passed:"
+excerpt "$R/scan-mysql-8.4.13.txt" "ok |FAIL|lines [0-9]|injected statements|passed:"
 
 echo "## 8. Release archives (scripts/release.sh)"
 echo
@@ -158,20 +158,20 @@ for v in $VERSIONS; do
   f="$R/integration-mysql-$v.txt"
   row "통합 $v" "$(pick "$f" "passed, .* failed" | sed 's/^MySQL [^:]*: //')" "$f"
 done
-f="$ROOT/out/sqlmap/mysql-8.4.7/report.md"
-row "sqlmap 8.4.7" "$(pick "$f" "^Total:" | sed -E 's/Total: ([0-9/]+) = ([0-9.]+%).*/주입 문장 \2 기록 (\1)/')" "$f"
-f="$ROOT/out/perf/mysql-8.4.7/summary.txt"
+f="$ROOT/out/sqlmap/mysql-8.4.13/report.md"
+row "sqlmap 8.4.13" "$(pick "$f" "^Total:" | sed -E 's/Total: ([0-9/]+) = ([0-9.]+%).*/주입 문장 \2 기록 (\1)/')" "$f"
+f="$ROOT/out/perf/mysql-8.4.13/summary.txt"
 pr=$( [ -f "$f" ] && awk '$2=="on" {printf "%s%s %s", (n++ ? ", " : ""), ($1=="oltp_point_select" ? "point" : "rw"), $5}' "$f")
-row "성능 8.4.7 (TPS 변화)" "$pr" "$f"
-f="$ROOT/out/perf/mysql-8.4.7/saturation.txt"
-row "큐 포화 8.4.7" "$(pick "$f" "^passed:")" "$f"
+row "성능 8.4.13 (TPS 변화)" "$pr" "$f"
+f="$ROOT/out/perf/mysql-8.4.13/saturation.txt"
+row "큐 포화 8.4.13" "$(pick "$f" "^passed:")" "$f"
 for kind in asan tsan; do
-  f="$ROOT/out/sanitize/mysql-8.4.7/logs-$kind/features.txt"
+  f="$ROOT/out/sanitize/mysql-8.4.13/logs-$kind/features.txt"
   r=$(pick "$f" "passed, .* failed" | sed 's/^MySQL [^:]*: //')
-  [ -n "$r" ] && grep -q "ok: no sanitizer report involves sqli_detect" "$R/sanitize-mysql-8.4.7.txt" 2>/dev/null && r="$r, 플러그인 보고 0"
+  [ -n "$r" ] && grep -q "ok: no sanitizer report involves sqli_detect" "$R/sanitize-mysql-8.4.13.txt" 2>/dev/null && r="$r, 플러그인 보고 0"
   row "sanitizer $kind" "$r" "$f"
 done
-f="$R/scan-mysql-8.4.7.txt"
+f="$R/scan-mysql-8.4.13.txt"
 sc=$(pick "$f" "^passed:")
 rt=$(pick "$f" "injected statements reported" | sed -E 's/.*= ([0-9.]+%).*/, 탐지 \1/')
 row "sqli_scan" "${sc:+$sc$rt}" "$f"

@@ -1,6 +1,6 @@
 """Phase 3 report: what sqli_detect logged during each sqlmap run.
 
-    python report.py out/sqlmap/mysql-8.4.7 8.4.7 > report.md
+    python report.py out/sqlmap/mysql-8.4.13 8.4.13 > report.md
 
 For every scenario, compares the statements the app executed
 (<name>.app.jsonl, {"ep","q"}) with the detection records

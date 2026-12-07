@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sysbench overhead of sqli_detect (Docker; MYSQL_VERSION, default 8.4.7).
+# sysbench overhead of sqli_detect (Docker; MYSQL_VERSION, default 8.4.13).
 #
 #   bash tests/perf/run.sh                   full run (DUR=60 ROUNDS=3)
 #   DUR=10 ROUNDS=1 bash tests/perf/run.sh   smoke run
@@ -24,7 +24,7 @@ set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 # keep a copy of the output; bash scripts/results.sh collects the copies
 RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/perf-mysql-$MYSQL_VERSION.txt}"
 mkdir -p "$(dirname "$RESULT_FILE")"

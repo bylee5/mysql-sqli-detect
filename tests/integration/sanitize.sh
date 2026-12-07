@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the sanitizer builds of sqli_detect (scripts/sanitize.sh) inside the
-# official mysqld (Docker; MYSQL_VERSION, default 8.4.7):
+# official mysqld (Docker; MYSQL_VERSION, default 8.4.13):
 #   1. tests/integration/features.sh with the instrumented plugin,
 #   2. a concurrent load: sysbench oltp_read_write plus attack clients
 #      (detections, session bursts) while another session keeps rotating the
@@ -10,12 +10,12 @@
 # (tests/integration/san-entrypoint.sh). Only reports that involve the
 # plugin count as failures; the others are listed for information.
 #
-# Usage: KINDS="asan tsan" MYSQL_VERSION=8.4.7 bash tests/integration/sanitize.sh
+# Usage: KINDS="asan tsan" MYSQL_VERSION=8.4.13 bash tests/integration/sanitize.sh
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 # keep a copy of the output; bash scripts/results.sh collects the copies
 RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/sanitize-mysql-$MYSQL_VERSION.txt}"
 mkdir -p "$(dirname "$RESULT_FILE")"

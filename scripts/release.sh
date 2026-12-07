@@ -28,7 +28,7 @@ shutil.rmtree(dist, ignore_errors=True)
 os.makedirs(dist)
 now = int(time.time())
 sums = []
-for v in ("8.4.7", "9.7.4", "26.10.0"):
+for v in ("8.4.13", "9.7.4", "26.10.0"):
     b = os.path.join(root, "out", "mysql-" + v)
     if not all(os.path.exists(os.path.join(b, f)) for f in ("sqli_detect.so", "sqli_scan")):
         print("skip", v, "(no build)")

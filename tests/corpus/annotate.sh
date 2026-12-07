@@ -3,14 +3,14 @@
 # generate the statements (gen_corpus.py), run each one on MySQL as user app
 # and record the error code and message the server returns.
 #
-#   bash tests/corpus/annotate.sh       (MYSQL_VERSION, default 8.4.7)
+#   bash tests/corpus/annotate.sh       (MYSQL_VERSION, default 8.4.13)
 #
 # The result files are committed, so the unit tests do not need MySQL.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 BUILD_IMAGE="sqli-detect-build:$MYSQL_VERSION"
 CLIENT_IMAGE=sd-client
 C=sd-corpus

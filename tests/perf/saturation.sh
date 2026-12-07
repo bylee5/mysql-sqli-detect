@@ -8,13 +8,13 @@
 # sessions only copy the statement and never wait for the worker. After the
 # log is moved back to a normal file the plugin detects again.
 #
-#   MYSQL_VERSION=8.4.7 bash tests/perf/saturation.sh
+#   MYSQL_VERSION=8.4.13 bash tests/perf/saturation.sh
 # Results: out/perf/mysql-<version>/saturation.txt
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 # keep a copy of the output; bash scripts/results.sh collects the copies
 RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/saturation-mysql-$MYSQL_VERSION.txt}"
 mkdir -p "$(dirname "$RESULT_FILE")"

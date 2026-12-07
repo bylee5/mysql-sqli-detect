@@ -3,7 +3,7 @@
 # the server. Measures, per sqlmap technique, how many of the injected
 # statements the plugin logged.
 #
-#   MYSQL_VERSION=8.4.7 bash tests/sqlmap/run.sh      (after scripts/build.sh)
+#   MYSQL_VERSION=8.4.13 bash tests/sqlmap/run.sh      (after scripts/build.sh)
 #   ONLY=union,error bash tests/sqlmap/run.sh         (some scenarios)
 #
 # Isolation: mysqld, the app and sqlmap share one Docker network created with
@@ -19,7 +19,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HERE="$ROOT/tests/sqlmap"
 # docker build needs a native path for the context (MSYS_NO_PATHCONV is set)
 CTX="$(cygpath -m "$HERE" 2>/dev/null || echo "$HERE")"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 # keep a copy of the output; bash scripts/results.sh collects the copies
 RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/sqlmap-mysql-$MYSQL_VERSION.txt}"
 mkdir -p "$(dirname "$RESULT_FILE")"

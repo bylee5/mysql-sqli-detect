@@ -3,7 +3,7 @@
 # plugin targets have to be compiled afterwards.
 FROM amazonlinux:2023
 
-ARG MYSQL_VERSION=8.4.7
+ARG MYSQL_VERSION=8.4.13
 
 RUN dnf -y install \
         gcc gcc-c++ make cmake bison \

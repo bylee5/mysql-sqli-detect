@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sanitizer builds of sqli_detect (test only, not for production).
 #
-#   bash scripts/sanitize.sh                       # MySQL 8.4.7 (default)
+#   bash scripts/sanitize.sh                       # MySQL 8.4.13 (default)
 #   MYSQL_VERSION=9.7.4 bash scripts/sanitize.sh
 #
 # 1. Unit tests (engine, queue, processor) built and run with ASAN+UBSAN and
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 # keep a copy of the output; bash scripts/results.sh collects the copies
 RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/sanitize-build-mysql-$MYSQL_VERSION.txt}"
 mkdir -p "$(dirname "$RESULT_FILE")"

@@ -2,7 +2,7 @@
 # Build sqli_detect.so (and the phase 0 probe plugin sqli_probe.so) for one
 # MySQL server version on Amazon Linux 2023 inside Docker.
 #
-#   bash scripts/build.sh                         # MySQL 8.4.7 (default)
+#   bash scripts/build.sh                         # MySQL 8.4.13 (default)
 #   MYSQL_VERSION=9.7.4 bash scripts/build.sh     # MySQL 9.7.4
 #   MYSQL_VERSION=26.10.0 bash scripts/build.sh   # MySQL 26.10.0
 #
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 # keep a copy of the output; bash scripts/results.sh collects the copies
 RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/build-mysql-$MYSQL_VERSION.txt}"
 mkdir -p "$(dirname "$RESULT_FILE")"

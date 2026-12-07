@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Phase 0 investigation: what does the server hand to an audit plugin?
 #
-#   MYSQL_VERSION=8.4.7 bash tests/probe/run.sh     (after scripts/build.sh)
+#   MYSQL_VERSION=8.4.13 bash tests/probe/run.sh     (after scripts/build.sh)
 #
 # Starts mysql:<version> with sqli_detect.so and sqli_probe.so, checks that
 # sqli_detect loads (plugin-load-add and INSTALL PLUGIN), runs the scenarios
@@ -10,7 +10,7 @@ set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+MYSQL_VERSION="${MYSQL_VERSION:-8.4.13}"
 OUT="$ROOT/out/mysql-$MYSQL_VERSION"
 LOG_OUT="$ROOT/out/probe"
 C="${PROBE_CONTAINER:-sd-probe}"

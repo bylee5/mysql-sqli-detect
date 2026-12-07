@@ -63,7 +63,7 @@ sqli_detect는 쿼리 하나마다 아래 규칙의 점수를 더해(최대 100)
 
 ```bash
 UNIT_ONLY=1 bash scripts/build.sh
-docker run --rm -v "$PWD/out/mysql-8.4.7:/o" sqli-detect-build:8.4.7 \
+docker run --rm -v "$PWD/out/mysql-8.4.13:/o" sqli-detect-build:8.4.13 \
   /o/unit_tests --explain "SELECT * FROM t WHERE id=1 ORDER BY 9" 1054 "Unknown column '9' in 'order clause'"
 # score=35 rules=["err_order_by"]
 ```
