@@ -164,9 +164,9 @@ MYSQL_VERSION=8.4.7 bash tests/perf/run.sh              # sysbench 성능
 MYSQL_VERSION=8.4.7 bash tests/perf/saturation.sh       # 큐 포화
 bash scripts/sanitize.sh && bash tests/integration/sanitize.sh   # ASAN/UBSAN/TSAN
 MYSQL_VERSION=8.4.7 bash tests/probe/run.sh             # 감사 이벤트 조사 (0단계)
-bash scripts/results.sh                                 # 최신 결과 모음 → out/results/SUMMARY.md
+bash scripts/results.sh                                 # 최신 결과 모음 → out/results/SUMMARY.md, DETAILS.md
 ```
 
-각 테스트는 실행 출력 전체를 `out/results/<테스트>-mysql-<버전>.txt`에 남깁니다(예: `integration-mysql-9.7.4.txt`). 실행 중에도 이 파일을 열어 진행 상황을 볼 수 있습니다. `bash scripts/results.sh`는 이 파일들과 각 테스트의 보고서(`out/sqlmap`, `out/perf`, `out/sanitize`, `out/scan`)에서 결과 줄을 모아 `out/results/SUMMARY.md` 한 파일로 만듭니다. 정리된 해설은 [docs/RESULTS.md](docs/RESULTS.md)입니다.
+각 테스트는 실행 출력 전체를 `out/results/<테스트>-mysql-<버전>.txt`에 남깁니다(예: `integration-mysql-9.7.4.txt`). 실행 중에도 이 파일을 열어 진행 상황을 볼 수 있습니다. `bash scripts/results.sh`는 이 파일들과 각 테스트의 보고서(`out/sqlmap`, `out/perf`, `out/sanitize`, `out/scan`)에서 결과를 모아 두 파일로 만듭니다. `out/results/SUMMARY.md`는 테스트당 한 줄(통과 여부, 핵심 수치, 시각, 원본 링크)이고, `out/results/DETAILS.md`는 테스트별 결과 줄 전체입니다. 정리된 해설은 [docs/RESULTS.md](docs/RESULTS.md)입니다.
 
 `tests/sqlmap/`의 앱은 일부러 취약하게 만든 테스트 전용 앱입니다. `run.sh`는 앱, MySQL, sqlmap을 외부로 나가는 경로가 없는 Docker 내부 네트워크(`--internal`)에만 붙이고 포트를 열지 않습니다.
