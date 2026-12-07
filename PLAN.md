@@ -168,33 +168,33 @@
 
 ```
 sqlinjection/
-├─ PLAN.md
-├─ README.md
-├─ LICENSE                        # GPLv2 (서버와 링크되는 플러그인)
-├─ src/sqli_detect/
-│  ├─ CMakeLists.txt              # <mysql-source>/plugin/sqli_detect 로 마운트
-│  ├─ sqli_detect.cc              # 플러그인 진입점, 변수, 이벤트 처리
-│  ├─ detect_queue.{h,cc}         # 쿼리 스레드 → 워커 큐
-│  ├─ engine/                     # MySQL 의존 없음, 단독 단위 테스트 가능
-│  │  ├─ tokenizer.{h,cc}         # 정규화 포함
-│  │  ├─ detector.{h,cc}          # 규칙 + 점수
+├─ PLAN.md, README.md, LICENSE (GPLv2)
+├─ src/sqli_detect/                # <mysql-source>/plugin/sqli_detect 로 마운트
+│  ├─ CMakeLists.txt               # SQLI_DETECT_SANITIZE 옵션 포함
+│  ├─ sqli_detect.cc               # 진입점, 변수, 이벤트 처리 (세션 스레드는 복사만)
+│  ├─ detect_queue.{h,cc}          # 세션 → 워커 큐 (바이트 상한, 가득 차면 버림)
+│  ├─ processor.{h,cc}             # 워커: 엔진 + 세션 상관분석 + JSON 기록
+│  ├─ engine/                      # MySQL 의존 없음
+│  │  ├─ tokenizer.{h,cc}          # 정규화 포함
+│  │  ├─ detector.{h,cc}           # 규칙 45개 + 점수
 │  │  └─ session_tracker.{h,cc}
-│  └─ common/                     # server_audit에서 복사 (VENDORED.md에 출처 커밋 기록)
+│  └─ common/                      # server_audit에서 복사 (VENDORED.md)
 │     ├─ audit_log_writer.{h,cc}
-│     ├─ audit_format.{h,cc}      # UserList, 마스킹, 이스케이프 부분
-│     └─ VENDORED.md
-├─ docker/
-│  ├─ build.Dockerfile            # AL2023 + MySQL 소스 (server_audit 방식)
-│  └─ vulnapp.Dockerfile          # 테스트용 취약 웹앱
-├─ scripts/
-│  └─ build.sh                    # MYSQL_VERSION 별 빌드 + 단위 테스트
+│     └─ vendor_format.{h,cc}      # UserList, 마스킹
+├─ src/sqli_scan/sqli_scan.cc      # 6단계: RDS 감사 로그 오프라인 분석 CLI
+├─ docker/                         # build(AL2023 + MySQL 소스), client(sd_client), sysbench
+├─ scripts/                        # build.sh, sanitize.sh, release.sh
+├─ docs/                           # PHASE0, TUNING(규칙표), RESULTS, sqlmap 결과
 └─ tests/
-   ├─ unit/                       # 엔진 단위 테스트
-   ├─ corpus/attack/              # 공격 페이로드 (기법 라벨 포함)
-   ├─ corpus/benign/              # 정상 쿼리
-   ├─ integration/                # 플러그인 적재, 변수, 로그 검증
-   ├─ sqlmap/                     # sqlmap → vulnapp → MySQL 시나리오
-   └─ perf/                       # sysbench 성능 측정
+   ├─ unit/                        # 엔진·큐·processor 단위 테스트, --corpus, --explain, --bench
+   ├─ corpus/                      # 공격·정상 코퍼스 생성(gen_corpus.py), 에러 코드 주석(annotate.sh)
+   ├─ eval/                        # libinjection 비교
+   ├─ probe/                       # 0단계 감사 이벤트 조사 플러그인
+   ├─ client/                      # sd_client (다중 문장, 바이너리 프로토콜)
+   ├─ integration/                 # features.sh, sanitize.sh
+   ├─ sqlmap/                      # 취약 앱 + sqlmap (internal 네트워크)
+   ├─ perf/                        # sysbench, 큐 포화
+   └─ scan/                        # sqli_scan 검증
 ```
 
 ### 6.1 vendoring 규칙
@@ -268,6 +268,14 @@ sqlinjection/
 ## 11. 진행 상황
 
 - 2026-12-04: 계획 수립. 결정 사항: 탐지 전용, 이름 `sqli_detect`, 별도 저장소, AL2023 빌드, Docker 테스트.
+- 2026-12-07: **6단계(선택) 완료**: `src/sqli_scan/` — RDS/MariaDB 감사 로그(`MARIADB_AUDIT_PLUGIN`, `server_audit` 포맷)를 같은 엔진으로 분석하는 CLI. 서버별 세션 상관분석, 사용자 필터, 규칙 끄기, `--summary`. `tests/scan/run.sh` 11/11: 정상 코퍼스 탐지 0, sqlmap 주입 문장 94.6%(감사 로그에 에러 메시지와 다중 문장 정보가 없어 플러그인보다 낮음)
+- 2026-12-07: **5단계 완료**: README(동작 방식, 로그, 설치, 설정, 운영, 한계, 오프라인 분석), [docs/TUNING.md](docs/TUNING.md)(규칙 45개 표, 오탐 대응 순서), [docs/RESULTS.md](docs/RESULTS.md)(검증 결과 전체), `scripts/release.sh`(버전별 tar.gz + SHA256SUMS), 로컬 태그 `v0.1.0`
+- 2026-12-07: **4단계 완료** ([docs/RESULTS.md](docs/RESULTS.md))
+  - sysbench(4 vCPU, tmpfs, 텍스트 프로토콜, 중앙값): 정상 상태 손실 point select 4~5%, read/write 2~4%. **목표 3%는 이 최악 조건에서 약간 초과**(테스트 PC 측정 흔들림 ±3%). 바이너리 프로토콜 앱은 검사 대상이 아니라 비용이 거의 없다
+  - 개선: 워커를 문장마다 깨우지 않고 10 ms 주기 묶음 처리(큐 1/4 이상이면 즉시), 현재 DB를 연결 단위로 캐시(`COM_INIT_DB`, `COM_CHANGE_USER`, `COM_RESET_CONNECTION`, `USE` 뒤에 다시 조회). 통합 테스트에 DB 추적 2건 추가(62건)
+  - 큐 포화(`tests/perf/saturation.sh`): 로그가 막혀도 TPS 유지(78.7k → 77.5k), 못 본 문장은 `Sqli_detect_dropped`로 집계. 7/7
+  - sanitizer: ASAN+UBSAN, TSAN 모두 단위 131, 통합 62/62, 60초 동시 부하(변수 계속 변경), 정상 종료, 플러그인 관련 보고 0
+  - 측정 주의: Docker Desktop VM이 가끔 통째로 멈춰 한 회차의 p99가 65 ms로 튄다. 평균 대신 중앙값을 쓴다
 - 2026-12-04: **3단계 완료** ([docs/sqlmap-mysql-8.4.7.md](docs/sqlmap-mysql-8.4.7.md))
   - `tests/sqlmap/`: 일부러 취약하게 만든 앱(숫자·문자열·LIKE·blind·ORDER BY·다중 문장 6개 엔드포인트)과 sqlmap 1.10.12. 세 컨테이너는 `--internal` 네트워크에만 붙고 포트를 열지 않는다
   - 18개 시나리오(기법별, level 5, 덤프, tamper 5종, `--hex`)에서 sqlmap은 모두 주입에 성공했고, 플러그인은 서로 다른 주입 문장 1123개 중 **1081개(96.3%)**를 기록했다. 시나리오마다 처음 수 초 안에 기록이 시작된다. 주입 전 정상 요청 50건 탐지 0건, 버림 0건

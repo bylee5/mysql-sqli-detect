@@ -29,6 +29,7 @@ MSYS_NO_PATHCONV=1 docker run --rm \
   -v "$ROOT/tests/probe:/src/mysql-server/plugin/sqli_probe:ro" \
   -v "$OUT:/out" \
   -v "$ROOT/tests:/tests:ro" \
+  -v "$ROOT/src/sqli_scan:/src/sqli_scan:ro" \
   -e UNIT_ONLY="${UNIT_ONLY:-}" -e CORPUS="${CORPUS:-}" \
   "$IMAGE" bash -euo pipefail -c '
     echo "== unit tests"
@@ -39,6 +40,11 @@ MSYS_NO_PATHCONV=1 docker run --rm \
         $P/common/vendor_format.cc \
         -o /out/unit_tests
     /out/unit_tests
+    echo "== sqli_scan (offline audit log scanner)"
+    g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I$P \
+        /src/sqli_scan/sqli_scan.cc $P/engine/tokenizer.cc $P/engine/detector.cc \
+        $P/engine/session_tracker.cc $P/processor.cc $P/common/vendor_format.cc \
+        -o /out/sqli_scan
     if [ -n "$CORPUS" ] || [ -n "$UNIT_ONLY" ]; then
       if [ -f /tests/corpus/attack.tsv ]; then
         echo "== corpus"

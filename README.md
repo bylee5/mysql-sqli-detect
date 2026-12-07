@@ -124,6 +124,29 @@ SHOW GLOBAL STATUS LIKE 'Sqli_detect%';
 - **성능**: 세션 스레드는 쿼리를 복사해 큐에 넣기만 합니다. 측정 결과는 [docs/RESULTS.md](docs/RESULTS.md).
 - **오탐**: [docs/TUNING.md](docs/TUNING.md)
 
+## 오프라인 분석: sqli_scan (RDS 감사 로그)
+
+RDS/Aurora MySQL처럼 플러그인을 올릴 수 없는 서버는 감사 로그(`MARIADB_AUDIT_PLUGIN`, `server_audit`과 같은 포맷)를 같은 엔진으로 분석할 수 있습니다. 출력은 플러그인과 같은 JSON Lines입니다.
+
+```bash
+bash scripts/build.sh            # out/mysql-8.4.7/sqli_scan 도 만들어짐 (AL2023용 실행 파일)
+sqli_scan --summary audit/server_audit.log* > detections.jsonl
+aws rds download-db-log-file-portion --db-instance-identifier mydb \
+  --log-file-name audit/server_audit.log --starting-token 0 --output text | sqli_scan
+```
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `--threshold N` | 50 | 기록할 최소 점수 |
+| `--disabled-rules LIST` | | 끌 규칙·그룹 |
+| `--session-window S` / `--session-burst N` | 60 / 5 | 세션 상관분석 (`user@host`, 서버별) |
+| `--incl-users LIST` / `--excl-users LIST` | | 사용자 필터 |
+| `--summary` | | 규칙별·사용자별 건수를 stderr로 |
+
+- `operation`이 `QUERY`로 시작하는 줄만 봅니다. 감사 로그에 `QUERY` 이벤트가 켜져 있어야 합니다(`server_audit_events`에 `QUERY`).
+- 감사 로그에는 에러 메시지와 다중 문장 여부가 없어 플러그인보다 조금 덜 잡습니다(sqlmap 문장 기준 94.6%, 플러그인 96.3%).
+- 시간 필드는 서버 로컬 시간이므로 서버와 같은 `TZ`로 실행하면 출력 시각이 같습니다.
+
 ## 한계
 
 - 탐지 전용입니다. 차단하지 않으며, 탐지는 쿼리가 실행된 뒤에 일어납니다.
