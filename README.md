@@ -45,6 +45,29 @@ MySQL Community Server용 SQL Injection **탐지** 플러그인입니다. 감사
 
 에러 기반 공격의 쿼리 결과(에러 메시지에 실린 데이터)는 로그에 남기지 않습니다.
 
+## 내려받기
+
+빌드된 파일은 [Releases](https://github.com/bylee5/mysql-sqli-detect/releases/latest)에 있습니다. 운영 서버와 **정확히 같은 버전**의 파일을 받으세요(Amazon Linux 2023 x86_64).
+
+| 서버 | 0.1.0 |
+|---|---|
+| MySQL 8.4.13 | [sqli_detect-0.1.0-mysql-8.4.13-al2023-x86_64.tar.gz](https://github.com/bylee5/mysql-sqli-detect/releases/download/v0.1.0/sqli_detect-0.1.0-mysql-8.4.13-al2023-x86_64.tar.gz) |
+| MySQL 9.7.4 | [sqli_detect-0.1.0-mysql-9.7.4-al2023-x86_64.tar.gz](https://github.com/bylee5/mysql-sqli-detect/releases/download/v0.1.0/sqli_detect-0.1.0-mysql-9.7.4-al2023-x86_64.tar.gz) |
+| MySQL 26.10.0 | [sqli_detect-0.1.0-mysql-26.10.0-al2023-x86_64.tar.gz](https://github.com/bylee5/mysql-sqli-detect/releases/download/v0.1.0/sqli_detect-0.1.0-mysql-26.10.0-al2023-x86_64.tar.gz) |
+
+체크섬: [SHA256SUMS](https://github.com/bylee5/mysql-sqli-detect/releases/download/v0.1.0/SHA256SUMS). 압축 파일에는 `sqli_detect.so`, `sqli_scan`, 문서가 들어 있습니다.
+
+```bash
+V=8.4.13
+curl -fLO https://github.com/bylee5/mysql-sqli-detect/releases/download/v0.1.0/sqli_detect-0.1.0-mysql-$V-al2023-x86_64.tar.gz
+curl -fLO https://github.com/bylee5/mysql-sqli-detect/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar xzf sqli_detect-0.1.0-mysql-$V-al2023-x86_64.tar.gz
+cp sqli_detect-0.1.0-mysql-$V-al2023-x86_64/sqli_detect.so "$(mysql -N -e 'SELECT @@plugin_dir')"
+```
+
+다른 서버 버전이 필요하면 아래처럼 직접 빌드합니다.
+
 ## 빌드
 
 Docker만 있으면 됩니다. Windows에서는 Git Bash에서 실행합니다.
