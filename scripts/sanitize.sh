@@ -16,6 +16,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+# keep a copy of the output; bash scripts/results.sh collects the copies
+RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/sanitize-build-mysql-$MYSQL_VERSION.txt}"
+mkdir -p "$(dirname "$RESULT_FILE")"
+exec > >(tee "$RESULT_FILE") 2>&1
 IMAGE="${IMAGE:-sqli-detect-build:$MYSQL_VERSION}"
 OUT="$ROOT/out/sanitize/mysql-$MYSQL_VERSION"
 

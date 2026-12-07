@@ -20,6 +20,10 @@ HERE="$ROOT/tests/sqlmap"
 # docker build needs a native path for the context (MSYS_NO_PATHCONV is set)
 CTX="$(cygpath -m "$HERE" 2>/dev/null || echo "$HERE")"
 MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+# keep a copy of the output; bash scripts/results.sh collects the copies
+RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/sqlmap-mysql-$MYSQL_VERSION.txt}"
+mkdir -p "$(dirname "$RESULT_FILE")"
+exec > >(tee "$RESULT_FILE") 2>&1
 OUT="$ROOT/out/mysql-$MYSQL_VERSION"
 RES="$ROOT/out/sqlmap/mysql-$MYSQL_VERSION"
 NET=sd-sqlmap-net

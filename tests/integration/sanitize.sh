@@ -16,6 +16,10 @@ export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+# keep a copy of the output; bash scripts/results.sh collects the copies
+RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/sanitize-mysql-$MYSQL_VERSION.txt}"
+mkdir -p "$(dirname "$RESULT_FILE")"
+exec > >(tee "$RESULT_FILE") 2>&1
 KINDS="${KINDS:-asan tsan}"
 LOAD_SECONDS="${LOAD_SECONDS:-60}"
 SAN="$ROOT/out/sanitize/mysql-$MYSQL_VERSION"
@@ -48,7 +52,7 @@ for kind in $KINDS; do
   IMAGE_ARGS="--basedir=/usr"
 
   echo "== features.sh ($kind)"
-  IT_CONTAINER=sd-feat-$kind WAIT_ROUNDS=600 \
+  RESULT_FILE=/dev/null IT_CONTAINER=sd-feat-$kind WAIT_ROUNDS=600 \
   SO="$SAN/$kind/sqli_detect.so" DOCKER_RUN_ARGS="$RUN_ARGS" MYSQL_ENTRYPOINT_ARGS="$IMAGE_ARGS" \
     MYSQL_VERSION=$MYSQL_VERSION bash "$ROOT/tests/integration/features.sh" > "$LOGDIR/features.txt" 2>&1
   grep -E "passed,|FAIL" "$LOGDIR/features.txt"

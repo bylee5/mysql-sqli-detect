@@ -25,6 +25,10 @@ export MSYS_NO_PATHCONV=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MYSQL_VERSION="${MYSQL_VERSION:-8.4.7}"
+# keep a copy of the output; bash scripts/results.sh collects the copies
+RESULT_FILE="${RESULT_FILE:-$ROOT/out/results/perf-mysql-$MYSQL_VERSION.txt}"
+mkdir -p "$(dirname "$RESULT_FILE")"
+exec > >(tee "$RESULT_FILE") 2>&1
 SO="$ROOT/out/mysql-$MYSQL_VERSION/sqli_detect.so"
 [ -f "$SO" ] || { echo "run: MYSQL_VERSION=$MYSQL_VERSION bash scripts/build.sh"; exit 1; }
 OUT="$ROOT/out/perf/mysql-$MYSQL_VERSION"
