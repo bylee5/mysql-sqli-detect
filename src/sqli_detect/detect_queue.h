@@ -15,6 +15,7 @@
 // runs the handler on each. Does not depend on server internals.
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <ctime>
@@ -76,6 +77,9 @@ class DetectQueue {
   size_t capacity_ = 0;
   bool stop_ = false;
   bool worker_waiting_ = false;
+  bool drain_requested_ = false;
+  // the worker takes the queued records at least this often
+  static constexpr std::chrono::milliseconds kPollInterval{10};
   bool busy_ = false;
   Handler handler_;
   std::thread thread_;

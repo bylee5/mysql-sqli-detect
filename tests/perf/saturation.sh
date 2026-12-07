@@ -23,7 +23,7 @@ NET=sd-perf
 SRV=sd-sat-mysql
 mkdir -p "$OUT"
 docker image inspect sd-sysbench >/dev/null 2>&1 ||
-  docker build -q -t sd-sysbench -f "$ROOT/docker/sysbench.Dockerfile" "$ROOT/docker" >/dev/null
+  docker build -q -t sd-sysbench -f "$(cygpath -m "$ROOT" 2>/dev/null || echo "$ROOT")/docker/sysbench.Dockerfile" "$(cygpath -m "$ROOT" 2>/dev/null || echo "$ROOT")/docker" >/dev/null
 
 sql() { docker exec $SRV mysql -h127.0.0.1 -uroot -proot -N -e "$1" 2>/dev/null; }
 status() { sql "SHOW GLOBAL STATUS LIKE 'Sqli_detect_$1'" | awk '{print $2}'; }
@@ -45,7 +45,7 @@ docker run -d --name $SRV --network $NET --memory=3g \
   -v "$SO:/usr/lib64/mysql/plugin/sqli_detect.so:ro" \
   mysql:$MYSQL_VERSION --innodb-buffer-pool-size=512M --disable-log-bin \
   --plugin-load-add=sqli_detect.so --loose-sqli-detect-queue-size=1048576 \
-  --loose-sqli-detect-session-burst=0 >/dev/null
+  --loose-sqli-detect-session-burst=0 --loose-sqli-detect-file-rotations=0 >/dev/null
 up=0
 for _ in $(seq 1 200); do sql "SELECT 1" >/dev/null && { up=1; break; }; sleep 2; done
 [ $up = 1 ] || { docker logs $SRV | tail -20; exit 1; }
@@ -73,6 +73,7 @@ sb /perf/attack.lua 32 run > "$OUT/sat_fifo.sysbench" 2>&1
 TPS_FIFO=$(tps_of "$OUT/sat_fifo.sysbench")
 i1=$(status inspected); d1=$(status detections); x1=$(status dropped)
 echo "  tps $TPS_FIFO, inspected $((i1 - i0)), detections $((d1 - d0)), dropped $((x1 - x0))"
+echo "  writes_failed $(status writes_failed), bytes through the FIFO so far $(docker exec $SRV stat -c %s /var/lib/mysql/captured.log)"
 check "statements dropped while the log is slow" '[ $((x1 - x0)) -gt 0 ]'
 check "clients not slowed down (tps >= 80% of the normal file run)" \
   'awk -v a="$TPS_FIFO" -v b="$TPS_FILE" "BEGIN { exit !(a >= 0.8 * b) }"'

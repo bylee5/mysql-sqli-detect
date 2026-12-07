@@ -10,7 +10,9 @@
 #   on      plugin installed, defaults (every COM_QUERY is inspected)
 #   attack  plugin installed, and one extra client sends an attack statement
 #           every 10 ms, so that the worker also writes detections
-# Workloads: oltp_read_write (16 threads), oltp_point_select (32 threads).
+# Workloads: oltp_read_write (16 threads), oltp_point_select (32 threads),
+# both with --db-ps-mode=disable: text protocol, so that every statement is
+# inspected (with prepared statements the plugin sees almost nothing).
 # Target (PLAN.md 8): TPS loss of "on" against "none" <= 3 %.
 #
 # InnoDB data lives in tmpfs, so that the server is CPU bound (the worst case
@@ -35,11 +37,11 @@ NET=sd-perf
 SRV=sd-perf-mysql
 mkdir -p "$OUT"
 docker image inspect sd-sysbench >/dev/null 2>&1 ||
-  docker build -q -t sd-sysbench -f "$ROOT/docker/sysbench.Dockerfile" "$ROOT/docker" >/dev/null
+  docker build -q -t sd-sysbench -f "$(cygpath -m "$ROOT" 2>/dev/null || echo "$ROOT")/docker/sysbench.Dockerfile" "$(cygpath -m "$ROOT" 2>/dev/null || echo "$ROOT")/docker" >/dev/null
 
 sql() { docker exec $SRV mysql -h127.0.0.1 -uroot -proot -N -e "$1" 2>/dev/null; }
 status() { sql "SHOW GLOBAL STATUS LIKE 'Sqli_detect_$1'" | awk '{print $2}'; }
-cleanup() { docker exec $SRV pkill -f attack_loop >/dev/null 2>&1; docker rm -f $SRV >/dev/null 2>&1; }
+cleanup() { docker rm -f sd-perf-attacker $SRV >/dev/null 2>&1; }
 trap cleanup EXIT
 
 docker network create $NET >/dev/null 2>&1
@@ -64,7 +66,7 @@ sb() { # workload threads cmd [extra...]
   local w=$1 t=$2 cmd=$3; shift 3
   docker run --rm --network $NET sd-sysbench $w --db-driver=mysql --mysql-host=$SRV \
     --mysql-user=sb --mysql-password=sb --mysql-db=sbtest --tables=8 --table-size=100000 \
-    --threads=$t --percentile=99 "$@" $cmd
+    --threads=$t --percentile=99 --db-ps-mode=disable "$@" $cmd
 }
 threads_of() { case $1 in oltp_read_write) echo 16;; oltp_point_select) echo 32;; esac; }
 
@@ -72,13 +74,14 @@ echo "== prepare"
 sql "UNINSTALL PLUGIN sqli_detect"
 sb oltp_read_write 8 prepare >/dev/null
 
-# attacker: one connection, an attack statement every 10 ms
+# attacker: one connection, an attack statement every 10 ms (own container)
+ATT=sd-perf-attacker
 start_attack() {
-  docker exec -d $SRV bash -c 'exec -a attack_loop bash -c "
-    { while :; do echo \"SELECT c FROM sbtest1 WHERE id=1 OR 1=1 LIMIT 1;\"; sleep 0.01; done; } |
-      mysql -h127.0.0.1 -uatt -patt sbtest >/dev/null 2>&1"'
+  docker run -d --name $ATT --network $NET --entrypoint bash mysql:$MYSQL_VERSION -c "
+    while :; do echo 'SELECT c FROM sbtest1 WHERE id=1 OR 1=1 LIMIT 1;'; sleep 0.01; done |
+      mysql -h$SRV -uatt -patt sbtest >/dev/null 2>&1" >/dev/null
 }
-stop_attack() { docker exec $SRV pkill -f attack_loop >/dev/null 2>&1; sleep 0.5; }
+stop_attack() { docker rm -f $ATT >/dev/null 2>&1; }
 
 set_config() {
   local installed
@@ -88,7 +91,13 @@ set_config() {
     [ "$installed" = 1 ] && sql "UNINSTALL PLUGIN sqli_detect"
     return
   fi
-  [ "$installed" = 0 ] && sql "INSTALL PLUGIN sqli_detect SONAME 'sqli_detect.so'"
+  if [ "$installed" = 0 ]; then
+    sql "INSTALL PLUGIN sqli_detect SONAME 'sqli_detect.so'"
+    # the first seconds after INSTALL PLUGIN show a one-off stall (p99 of
+    # tens of ms); in production the plugin is loaded at startup, so it is
+    # not part of the steady-state measurement
+    sb oltp_point_select 32 run --time=5 >/dev/null 2>&1
+  fi
   [ "$1" = attack ] && start_attack
 }
 
@@ -116,21 +125,27 @@ for round in $(seq 1 "$ROUNDS"); do
 done
 stop_attack
 
-awk -F, 'NR > 1 && $4 != "" {
-  k = $1 SUBSEP $2; n[k]++; tps[k] += $4; p99[k] += $6; ins[k] += $7; det[k] += $8; drop[k] += $9
-  if (!($1 in seen)) { seen[$1]; order[++no] = $1 }
-}
-END {
-  printf "%-18s %-7s %4s %10s %8s %8s %12s %10s %8s\n", "workload", "config", "runs", "tps", "vs none", "p99(ms)", "inspected/s", "detections", "dropped"
-  split("none on attack", cfgs, " ")
-  for (i = 1; i <= no; i++) {
-    b = tps[order[i] SUBSEP "none"] / (n[order[i] SUBSEP "none"] ? n[order[i] SUBSEP "none"] : 1)
-    for (c = 1; c <= 3; c++) {
-      k = order[i] SUBSEP cfgs[c]
-      if (!(k in n)) continue
-      t = tps[k] / n[k]
-      d = (b > 0 && cfgs[c] != "none") ? sprintf("%+.1f%%", (t - b) / b * 100) : "-"
-      printf "%-18s %-7s %4d %10.1f %8s %8.2f %12.0f %10d %8d\n", order[i], cfgs[c], n[k], t, d, p99[k] / n[k], ins[k] / n[k] / '"$DUR"', det[k], drop[k]
-    }
-  }
-}' "$CSV" | tee "$OUT/summary.txt"
+# median per (workload, config): Docker Desktop shows occasional stalls of
+# the whole VM (p99 of ~65 ms in one run), which would skew a mean
+python - "$(cygpath -m "$CSV" 2>/dev/null || echo "$CSV")" "$DUR" <<'PY' | tee "$OUT/summary.txt"
+import csv, statistics, sys
+rows = list(csv.DictReader(open(sys.argv[1])))
+dur = float(sys.argv[2])
+by = {}
+for r in rows:
+    if r["tps"]:
+        by.setdefault((r["workload"], r["config"]), []).append(r)
+print(f"{'workload':18} {'config':7} {'runs':>4} {'median tps':>11} {'vs none':>8} {'median p99':>10} {'inspected/s':>11} {'detections':>10} {'dropped':>7}")
+for w in dict.fromkeys(r["workload"] for r in rows):
+    base = statistics.median(float(r["tps"]) for r in by.get((w, "none"), [{"tps": 0}]))
+    for c in ("none", "on", "attack"):
+        rs = by.get((w, c))
+        if not rs:
+            continue
+        t = statistics.median(float(r["tps"]) for r in rs)
+        p = statistics.median(float(r["p99_ms"]) for r in rs)
+        d = f"{(t - base) / base * 100:+.1f}%" if c != "none" and base else "-"
+        ins = statistics.median(int(r["inspected"]) for r in rs) / dur
+        print(f"{w:18} {c:7} {len(rs):>4} {t:>11.1f} {d:>8} {p:>10.2f} {ins:>11.0f} "
+              f"{sum(int(r['detections']) for r in rs):>10} {sum(int(r['dropped']) for r in rs):>7}")
+PY

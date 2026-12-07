@@ -143,6 +143,21 @@ app "SELECT name FROM t WHERE name='$T'"
 sentinel
 check "normal query: inspected, not logged" '[ "$(status inspected)" -gt "$before" ] && [ -z "$(lines "$T")" ]'
 
+echo "== db field follows the current database"
+sql "CREATE DATABASE shop2; CREATE TABLE shop2.t (id INT, name VARCHAR(100)); GRANT ALL ON shop2.* TO app@'%'"
+T=$(tag)
+# the mysql client sends 'use' as COM_INIT_DB
+docker exec $C mysql -h127.0.0.1 -uapp -pApp#123 -N shop -e "SELECT name FROM t WHERE name='${T}a' OR 1=1; use shop2; SELECT name FROM t WHERE name='${T}b' OR 1=1" >/dev/null 2>&1
+check "COM_INIT_DB: db before and after" 'wait_log "${T}b" && lines "${T}a" | gq "\"db\":\"shop\"" && lines "${T}b" | gq "\"db\":\"shop2\""'
+client >/dev/null <<EOF
+connect app App#123 shop
+query SELECT name FROM t WHERE name='${T}c' OR 1=1
+query USE shop2
+query SELECT name FROM t WHERE name='${T}d' OR 1=1
+quit
+EOF
+check "USE statement: db before and after" 'wait_log "${T}d" && lines "${T}c" | gq "\"db\":\"shop\"" && lines "${T}d" | gq "\"db\":\"shop2\""'
+
 echo "== error codes"
 T=$(tag)
 app "SELECT name FROM t WHERE name='$T' UNION SELECT 1,2"

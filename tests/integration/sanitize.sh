@@ -28,7 +28,7 @@ TOTAL_FAIL=0
 lib() { ls "$SAN/lib" | grep "^lib$1\.so\." | head -1; }
 
 docker image inspect sd-sysbench >/dev/null 2>&1 ||
-  docker build -q -t sd-sysbench -f "$ROOT/docker/sysbench.Dockerfile" "$ROOT/docker" >/dev/null
+  docker build -q -t sd-sysbench -f "$(cygpath -m "$ROOT" 2>/dev/null || echo "$ROOT")/docker/sysbench.Dockerfile" "$(cygpath -m "$ROOT" 2>/dev/null || echo "$ROOT")/docker" >/dev/null
 
 for kind in $KINDS; do
   echo "################ $kind"

@@ -98,6 +98,14 @@ SERVICE_TYPE(mysql_string_factory) *g_str_factory = nullptr;
 struct ThreadState {
   unsigned statements_in_packet = 0;
   std::string error_message;
+  /* Current database, cached: asking the server for it on every statement
+     (thd attribute service + charset conversion) costs about 2 % TPS on a
+     point-select load. Refreshed for a new connection on this thread and
+     after anything that can change it (COM_INIT_DB, COM_CHANGE_USER,
+     COM_RESET_CONNECTION, USE). */
+  unsigned long db_conn_id = 0;
+  bool db_valid = false;
+  std::string db;
 };
 thread_local ThreadState t_state;
 
@@ -434,6 +442,8 @@ void handle_status(MYSQL_THD thd, const mysql_event_general *e) {
   /* Text protocol only: bound parameters (COM_STMT_EXECUTE) cannot inject. */
   if (sv(e->general_command) != "Query") return;
   const unsigned index = st.statements_in_packet++;
+  /* USE (also when this statement is not inspected) */
+  if (sv(e->general_sql_command) == "change_db") st.db_valid = false;
   if (!g_enabled.load(std::memory_order_relaxed)) return;
 
   const std::string_view user =
@@ -453,7 +463,12 @@ void handle_status(MYSQL_THD thd, const mysql_event_general *e) {
   r.user.assign(user);
   r.host.assign(sv(e->general_host));
   r.ip.assign(sv(e->general_ip));
-  current_db(thd, &r.db);
+  if (!st.db_valid || st.db_conn_id != r.conn_id) {
+    current_db(thd, &st.db);
+    st.db_conn_id = r.conn_id;
+    st.db_valid = true;
+  }
+  r.db = st.db;
   if (r.error_code != 0) r.error_message = st.error_message;
   r.query.assign(query);
   g_inspected.fetch_add(1, std::memory_order_relaxed);
@@ -465,10 +480,15 @@ int audit_notify(MYSQL_THD thd, mysql_event_class_t event_class,
   try {
     if (event_class == MYSQL_AUDIT_COMMAND_CLASS) {
       const auto *e = static_cast<const mysql_event_command *>(event);
-      if (e->event_subclass == MYSQL_AUDIT_COMMAND_START &&
-          e->command_id == COM_QUERY) {
-        t_state.statements_in_packet = 0;
-        t_state.error_message.clear();
+      if (e->event_subclass == MYSQL_AUDIT_COMMAND_START) {
+        if (e->command_id == COM_QUERY) {
+          t_state.statements_in_packet = 0;
+          t_state.error_message.clear();
+        } else if (e->command_id == COM_INIT_DB ||
+                   e->command_id == COM_CHANGE_USER ||
+                   e->command_id == COM_RESET_CONNECTION) {
+          t_state.db_valid = false;
+        }
       }
       return 0;
     }
